@@ -123,8 +123,14 @@ void app_main(void)
         }
         boot_was_down = boot_down;
 
-        /* 2. AXP2101 PWR key short press -> cycle brightness */
-        if (pmu_axp2101_poll_pwr_short_press()) {
+        /* 2. AXP2101 PWR key: short press -> cycle brightness, 2s long press -> power off */
+        pmu_pwr_key_evt_t pwr_evt = pmu_axp2101_poll_pwr_key();
+        if (pwr_evt == PMU_PWR_KEY_LONG) {
+            ESP_LOGW(TAG, "PWR key long press -> power off");
+            apply_brightness(0);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            pmu_axp2101_power_off();
+        } else if (pwr_evt == PMU_PWR_KEY_SHORT) {
             last_activity_ms = now_ms;
             cycle_brightness();
         }
@@ -211,9 +217,10 @@ void app_main(void)
         /* 9. Periodic ASCII telemetry log every 5s */
         if (now_ms - last_log_ms >= 5000) {
             last_log_ms = now_ms;
-            ESP_LOGI(TAG, "bat=%u%% (%umV chg=%d vbus=%d) lean=%.1f pitch=%.1f yaw=%.1f ble=%d",
+            ESP_LOGI(TAG, "bat=%u%% (%umV chg=%d vbus=%d) lean=%.1f pitch=%.1f yaw=%.1f g=[%.2f,%.2f,%.2f] ble=%d",
                      pmu.percent, pmu.bat_mv, pmu.is_charging, pmu.vbus_good,
-                     imu.lean_deg, imu.pitch_deg, imu.yaw_rate_dps, snap.ble_connected);
+                     imu.lean_deg, imu.pitch_deg, imu.yaw_rate_dps,
+                     imu.est_g[0], imu.est_g[1], imu.est_g[2], snap.ble_connected);
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));

@@ -16,6 +16,7 @@ typedef struct {
     float max_left_deg;  /* positive magnitude */
     float max_right_deg; /* positive magnitude */
     float yaw_rate_dps;  /* world-vertical projected CW turn rate (deg/s) */
+    float est_g[3];      /* estimated world-up unit vector in sensor body frame */
     bool is_moving;
 } imu_telemetry_t;
 

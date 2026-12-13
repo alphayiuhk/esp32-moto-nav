@@ -20,6 +20,12 @@ typedef struct {
     uint16_t vbus_mv;
 } pmu_telemetry_t;
 
+typedef enum {
+    PMU_PWR_KEY_NONE  = 0,
+    PMU_PWR_KEY_SHORT = 1,
+    PMU_PWR_KEY_LONG  = 2,
+} pmu_pwr_key_evt_t;
+
 /**
  * @brief Attach AXP2101 PMIC on shared I2C bus (0x34), enable fuel gauge, ADC, and safe LiPo charging.
  */
@@ -31,9 +37,9 @@ esp_err_t pmu_axp2101_init(i2c_master_bus_handle_t bus);
 esp_err_t pmu_axp2101_read(pmu_telemetry_t *out);
 
 /**
- * @brief Poll and clear AXP2101 PWR key short-press IRQ (true if pressed since last poll).
+ * @brief Poll and clear AXP2101 PWR key IRQ events (short press or long press).
  */
-bool pmu_axp2101_poll_pwr_short_press(void);
+pmu_pwr_key_evt_t pmu_axp2101_poll_pwr_key(void);
 
 /**
  * @brief Trigger clean hardware power-off via AXP2101 PMIC.

@@ -14,9 +14,9 @@
 #define QMI8658_REG_AX_L     0x35
 
 #define NVS_NS_MOTONAV       "motonav"
-#define NVS_KEY_G0X          "g0x"
-#define NVS_KEY_G0Y          "g0y"
-#define NVS_KEY_G0Z          "g0z"
+#define NVS_KEY_G0X          "g0x2"
+#define NVS_KEY_G0Y          "g0y2"
+#define NVS_KEY_G0Z          "g0z2"
 #define NVS_KEY_MAX_L        "max_l"
 #define NVS_KEY_MAX_R        "max_r"
 
@@ -32,12 +32,12 @@ static float s_q[4] = {1.0f, 0.0f, 0.0f, 0.0f};
 static bool s_ahrs_init = false;
 static float s_err_int[3] = {0.0f, 0.0f, 0.0f};
 static float s_gyro_bias[3] = {0.0f, 0.0f, 0.0f};
-static float s_est_g[3] = {0.0f, 1.0f, 0.0f};
+static float s_est_g[3] = {1.0f, 0.0f, 0.0f};
 
-/* Zeroed 3D bike reference frame in Body coordinates: u0 (up), l0 (right-lean), f0 (forward) */
-static float s_zero_g[3] = {0.0f, 1.0f, 0.0f};
-static float s_u0[3] = {0.0f, 1.0f, 0.0f};
-static float s_l0[3] = {1.0f, 0.0f, 0.0f};
+/* Zeroed 3D bike frame in Body coords (Waveshare 1.83": +X=top, +Y=left/lean, +Z=out-of-screen) */
+static float s_zero_g[3] = {1.0f, 0.0f, 0.0f};
+static float s_u0[3] = {1.0f, 0.0f, 0.0f};
+static float s_l0[3] = {0.0f, 1.0f, 0.0f};
 static float s_f0[3] = {0.0f, 0.0f, 1.0f};
 
 static float s_lean_deg = 0.0f;
@@ -63,23 +63,23 @@ static bool normalize3(float v[3])
 static void rebuild_zero_basis(void)
 {
     if (!normalize3(s_zero_g)) {
-        s_zero_g[0] = 0.0f;
-        s_zero_g[1] = 1.0f;
+        s_zero_g[0] = 1.0f;
+        s_zero_g[1] = 0.0f;
         s_zero_g[2] = 0.0f;
     }
     s_u0[0] = s_zero_g[0];
     s_u0[1] = s_zero_g[1];
     s_u0[2] = s_zero_g[2];
 
-    /* Project sensor +X onto plane orthogonal to s_u0 so right-tilt preserves positive lean sign */
-    float lx = 1.0f - s_u0[0] * s_u0[0];
-    float ly = -s_u0[0] * s_u0[1];
-    float lz = -s_u0[0] * s_u0[2];
+    /* Project sensor +Y (screen left, opposite USB-C port) orthogonal to s_u0 for lateral lean */
+    float lx = -s_u0[1] * s_u0[0];
+    float ly = 1.0f - s_u0[1] * s_u0[1];
+    float lz = -s_u0[1] * s_u0[2];
     float ln = sqrtf(lx * lx + ly * ly + lz * lz);
     if (ln < 0.1f) {
-        lx = -s_u0[1] * s_u0[0];
-        ly = 1.0f - s_u0[1] * s_u0[1];
-        lz = -s_u0[1] * s_u0[2];
+        lx = 1.0f - s_u0[0] * s_u0[0];
+        ly = -s_u0[0] * s_u0[1];
+        lz = -s_u0[0] * s_u0[2];
         ln = sqrtf(lx * lx + ly * ly + lz * lz);
     }
     if (ln > 1e-6f) {
@@ -87,8 +87,8 @@ static void rebuild_zero_basis(void)
         s_l0[1] = ly / ln;
         s_l0[2] = lz / ln;
     } else {
-        s_l0[0] = 1.0f;
-        s_l0[1] = 0.0f;
+        s_l0[0] = 0.0f;
+        s_l0[1] = 1.0f;
         s_l0[2] = 0.0f;
     }
 
@@ -224,8 +224,8 @@ esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus)
     s_q[0] = 1.0f; s_q[1] = 0.0f; s_q[2] = 0.0f; s_q[3] = 0.0f;
     s_err_int[0] = 0.0f; s_err_int[1] = 0.0f; s_err_int[2] = 0.0f;
     s_gyro_bias[0] = 0.0f; s_gyro_bias[1] = 0.0f; s_gyro_bias[2] = 0.0f;
-    s_zero_g[0] = 0.0f; s_zero_g[1] = 1.0f; s_zero_g[2] = 0.0f;
-    s_est_g[0] = 0.0f; s_est_g[1] = 1.0f; s_est_g[2] = 0.0f;
+    s_zero_g[0] = 1.0f; s_zero_g[1] = 0.0f; s_zero_g[2] = 0.0f;
+    s_est_g[0] = 1.0f; s_est_g[1] = 0.0f; s_est_g[2] = 0.0f;
     s_lean_deg = 0.0f;
     s_pitch_deg = 0.0f;
     s_max_left = 0.0f;
@@ -426,6 +426,9 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed
     out->max_left_deg = s_max_left;
     out->max_right_deg = s_max_right;
     out->yaw_rate_dps = yaw_rate;
+    out->est_g[0] = s_est_g[0];
+    out->est_g[1] = s_est_g[1];
+    out->est_g[2] = s_est_g[2];
     out->is_moving = moving;
     return ESP_OK;
 }

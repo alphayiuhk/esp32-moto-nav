@@ -87,7 +87,6 @@ static lv_obj_t *s_lbl_lean_max_r = NULL;
 static lv_obj_t *s_lbl_tel_batt = NULL;
 static lv_obj_t *s_lbl_tel_volt = NULL;
 static lv_obj_t *s_lbl_tel_bri = NULL;
-static lv_obj_t *s_lbl_tel_pwr = NULL;
 static uint64_t s_zero_toast_until_ms = 0;
 
 static void post_action(ui_action_t act)
@@ -103,7 +102,6 @@ static void on_bot_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_
 static void on_lean_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_RESET_MAX_LEAN); }
 static void on_lean_long_press(lv_event_t *e) { (void)e; post_action(UI_ACTION_ZERO_IMU); }
 static void on_bri_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_BRIGHTNESS); }
-static void on_pwr_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_POWER_OFF); }
 static void on_back_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_PAGE); }
 
 static void style_clean_box(lv_obj_t *obj, uint32_t bg_hex)
@@ -560,10 +558,10 @@ void ui_nav_init(void)
     lv_obj_add_event_cb(lean_hit, on_lean_click, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(lean_hit, on_lean_long_press, LV_EVENT_LONG_PRESSED, NULL);
 
-    /* One-Row Bottom Strip (y = 222..258, x = 24..216): Battery/USB (tap->Map) + Brightness + Power Off */
+    /* One-Row Bottom Strip (y = 222..258, x = 24..216): Battery/USB (tap->Map) + Brightness (Power Off via physical PWR long press) */
     lv_obj_t *btn_batt = lv_button_create(s_page_tel);
     lv_obj_set_pos(btn_batt, 24, 222);
-    lv_obj_set_size(btn_batt, 72, 36);
+    lv_obj_set_size(btn_batt, 96, 36);
     style_clean_box(btn_batt, 0x111827);
     lv_obj_set_style_radius(btn_batt, 10, 0);
     lv_obj_set_style_border_width(btn_batt, 1, 0);
@@ -572,7 +570,7 @@ void ui_nav_init(void)
 
     s_lbl_tel_batt = lv_label_create(btn_batt);
     lv_obj_set_pos(s_lbl_tel_batt, 0, 3);
-    lv_obj_set_width(s_lbl_tel_batt, 70);
+    lv_obj_set_width(s_lbl_tel_batt, 94);
     lv_obj_set_style_text_align(s_lbl_tel_batt, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
@@ -580,15 +578,15 @@ void ui_nav_init(void)
 
     s_lbl_tel_volt = lv_label_create(btn_batt);
     lv_obj_set_pos(s_lbl_tel_volt, 0, 18);
-    lv_obj_set_width(s_lbl_tel_volt, 70);
+    lv_obj_set_width(s_lbl_tel_volt, 94);
     lv_obj_set_style_text_align(s_lbl_tel_volt, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_lbl_tel_volt, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_lbl_tel_volt, lv_color_hex(0x9CA3AF), 0);
     lv_label_set_text(s_lbl_tel_volt, "0.00V");
 
     lv_obj_t *btn_bri = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_bri, 102, 222);
-    lv_obj_set_size(btn_bri, 54, 36);
+    lv_obj_set_pos(btn_bri, 128, 222);
+    lv_obj_set_size(btn_bri, 88, 36);
     lv_obj_set_style_radius(btn_bri, 10, 0);
     lv_obj_set_style_border_width(btn_bri, 1, 0);
     lv_obj_set_style_border_color(btn_bri, lv_color_hex(0x334155), 0);
@@ -598,17 +596,6 @@ void ui_nav_init(void)
     lv_obj_set_style_text_font(s_lbl_tel_bri, &font_hk_16, 0);
     lv_label_set_text(s_lbl_tel_bri, "亮100%");
     lv_obj_center(s_lbl_tel_bri);
-
-    lv_obj_t *btn_pwr = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_pwr, 162, 222);
-    lv_obj_set_size(btn_pwr, 54, 36);
-    lv_obj_set_style_radius(btn_pwr, 10, 0);
-    lv_obj_set_style_bg_color(btn_pwr, lv_color_hex(0x7F1D1D), 0);
-    lv_obj_add_event_cb(btn_pwr, on_pwr_click, LV_EVENT_CLICKED, NULL);
-    s_lbl_tel_pwr = lv_label_create(btn_pwr);
-    lv_obj_set_style_text_font(s_lbl_tel_pwr, &font_hk_16, 0);
-    lv_label_set_text(s_lbl_tel_pwr, "關機");
-    lv_obj_center(s_lbl_tel_pwr);
 }
 
 void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked)

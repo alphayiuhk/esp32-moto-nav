@@ -9,6 +9,7 @@
 #define AXP2101_REG_CHIP_ID     0x03
 #define AXP2101_REG_COMMON_CFG  0x10
 #define AXP2101_REG_CHG_GAUGE   0x18
+#define AXP2101_REG_PWROFF_EN   0x22
 #define AXP2101_REG_PWR_OFF_CFG 0x27
 #define AXP2101_REG_ADC_EN      0x30
 #define AXP2101_REG_VBAT_H      0x34
@@ -94,15 +95,20 @@ esp_err_t pmu_axp2101_init(i2c_master_bus_handle_t bus)
     write_reg(AXP2101_REG_ICC_CHG, 0x09);
     write_reg(AXP2101_REG_TERM_VOLT, 0x03);
 
-    /* PWR key timing: IRQ on short press (bit 3 of IRQ_EN1), 6s long press power-off */
-    write_reg(AXP2101_REG_PWR_OFF_CFG, 0x09);
+    /* PWR key: enable long-press power-off (bit1=1, bit0=0), 2s long IRQ + 4s HW off + 512ms on */
+    uint8_t pwroff_en = 0;
+    if (read_reg(AXP2101_REG_PWROFF_EN, &pwroff_en) == ESP_OK) {
+        pwroff_en = (pwroff_en | (1U << 1)) & (uint8_t)~(1U << 0);
+        write_reg(AXP2101_REG_PWROFF_EN, pwroff_en);
+    }
+    write_reg(AXP2101_REG_PWR_OFF_CFG, 0x21);
     uint8_t irq_en1 = 0;
     if (read_reg(AXP2101_REG_IRQ_EN1, &irq_en1) == ESP_OK) {
-        irq_en1 |= (1U << 3);
+        irq_en1 |= (1U << 3) | (1U << 2); /* PKEY short + long press IRQs */
         write_reg(AXP2101_REG_IRQ_EN1, irq_en1);
     }
-    /* Clear any latched PWR key IRQ on boot */
-    write_reg(AXP2101_REG_IRQ_STAT1, (1U << 3));
+    /* Clear any latched PWR key IRQs on boot */
+    write_reg(AXP2101_REG_IRQ_STAT1, (1U << 3) | (1U << 2));
 
     s_ready = true;
     ESP_LOGI(TAG, "AXP2101 ready (chip_id=0x%02X)", chip_id);
@@ -158,20 +164,24 @@ esp_err_t pmu_axp2101_read(pmu_telemetry_t *out)
     return ESP_OK;
 }
 
-bool pmu_axp2101_poll_pwr_short_press(void)
+pmu_pwr_key_evt_t pmu_axp2101_poll_pwr_key(void)
 {
     if (!s_ready) {
-        return false;
+        return PMU_PWR_KEY_NONE;
     }
     uint8_t stat = 0;
     if (read_reg(AXP2101_REG_IRQ_STAT1, &stat) != ESP_OK) {
-        return false;
+        return PMU_PWR_KEY_NONE;
+    }
+    if (stat & (1U << 2)) {
+        write_reg(AXP2101_REG_IRQ_STAT1, (1U << 3) | (1U << 2));
+        return PMU_PWR_KEY_LONG;
     }
     if (stat & (1U << 3)) {
         write_reg(AXP2101_REG_IRQ_STAT1, (1U << 3));
-        return true;
+        return PMU_PWR_KEY_SHORT;
     }
-    return false;
+    return PMU_PWR_KEY_NONE;
 }
 
 void pmu_axp2101_power_off(void)
