@@ -21,6 +21,7 @@ typedef struct {
 esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus);
 esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec);
 void imu_qmi8658_reset_max(void);
+void imu_qmi8658_zero_lean(void);
 
 #ifdef __cplusplus
 }

@@ -19,8 +19,14 @@ typedef enum {
     UI_ACTION_CYCLE_ZOOM,
     UI_ACTION_TOGGLE_PAGE,
     UI_ACTION_RESET_MAX_LEAN,
+    UI_ACTION_ZERO_IMU,
     UI_ACTION_POWER_OFF,
 } ui_action_t;
+
+/**
+ * @brief Notify UI that IMU zeroing occurred so it shows a brief confirmation.
+ */
+void ui_nav_notify_zeroed(void);
 
 /**
  * @brief Build all LVGL v9 screens/widgets (must be called under bsp_display_lock).

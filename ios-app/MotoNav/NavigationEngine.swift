@@ -21,6 +21,23 @@ struct PlaceResult: Identifiable, Codable, Equatable {
     }
 }
 
+struct RouteOption: Identifiable {
+    let id: Int
+    let etaMin: Int
+    let distanceKm: Double
+    let coords: [CLLocationCoordinate2D]
+    let steps: [NavStepModel]
+}
+
+struct RideLogEntry: Identifiable, Codable, Equatable {
+    let id: String
+    let dateStr: String
+    let destination: String
+    let maxLeftDeg: Int
+    let maxRightDeg: Int
+    let maxSpeedKmh: Int
+}
+
 struct NavStepModel {
     let instruction: String
     let roadName: String
@@ -44,9 +61,13 @@ final class NavigationEngine: NSObject, ObservableObject {
     @Published var searchResults: [PlaceResult] = []
     @Published var recentPlaces: [PlaceResult] = []
 
+    @Published var routeOptions: [RouteOption] = []
+    @Published var selectedRouteIdx = 0
     @Published var routeCoords: [CLLocationCoordinate2D] = []
     @Published var previewEtaMin = 0
     @Published var previewDistanceKm: Double = 0
+
+    @Published var rideLogs: [RideLogEntry] = []
 
     @Published var nextRoadName = "準備出發"
     @Published var distanceToTurnM = 0
@@ -59,6 +80,7 @@ final class NavigationEngine: NSObject, ObservableObject {
 
     private let locationMgr = CLLocationManager()
     private weak var ble: BLEManager?
+    private var bleCancellable: AnyCancellable?
     private var steps: [NavStepModel] = []
     private var currentStepIdx = 0
     private var lastGeomSentAt = Date.distantPast
@@ -67,11 +89,17 @@ final class NavigationEngine: NSObject, ObservableObject {
     private var activeMapboxToken = ""
     private var activeAvoidTolls = false
 
+    private var sessionMaxLeft = 0
+    private var sessionMaxRight = 0
+    private var sessionMaxSpeed = 0
+
     private static let recentKey = "motonav_recent_places_v2"
+    private static let rideLogsKey = "motonav_ride_logs_v2"
 
     override init() {
         super.init()
         loadRecentPlaces()
+        loadRideLogs()
         locationMgr.delegate = self
         locationMgr.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationMgr.distanceFilter = 3
@@ -81,6 +109,16 @@ final class NavigationEngine: NSObject, ObservableObject {
 
     func bind(ble: BLEManager) {
         self.ble = ble
+        bleCancellable = ble.$espLeanDeg
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] deg in
+                guard let self, self.isNavigating else { return }
+                if deg < 0 && -deg > self.sessionMaxLeft {
+                    self.sessionMaxLeft = -deg
+                } else if deg > 0 && deg > self.sessionMaxRight {
+                    self.sessionMaxRight = deg
+                }
+            }
     }
 
     func requestLocationPermission() {
@@ -179,7 +217,7 @@ final class NavigationEngine: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Mapbox Directions Preview & Authentic Lane Guidance
+    // MARK: - Mapbox Directions Preview, Alternative Routes & Authentic Lane Guidance
 
     func previewRoute(to place: PlaceResult, mapboxToken: String, avoidTolls: Bool) {
         let token = mapboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -208,9 +246,24 @@ final class NavigationEngine: NSObject, ObservableObject {
         requestMapboxRoute(origin: origin, destination: place.coordinate, token: token, avoidTolls: avoidTolls, startImmediately: (flowMode == .navigating))
     }
 
+    func selectRouteOption(_ idx: Int) {
+        guard idx >= 0 && idx < routeOptions.count else { return }
+        selectedRouteIdx = idx
+        let chosen = routeOptions[idx]
+        routeCoords = chosen.coords
+        steps = chosen.steps
+        previewEtaMin = chosen.etaMin
+        previewDistanceKm = chosen.distanceKm
+        currentStepIdx = min(1, max(0, steps.count - 1))
+        fitRouteTrigger += 1
+    }
+
     func beginNavigation() {
         guard !steps.isEmpty else { return }
         currentStepIdx = min(1, max(0, steps.count - 1))
+        sessionMaxLeft = 0
+        sessionMaxRight = 0
+        sessionMaxSpeed = 0
         isNavigating = true
         flowMode = .navigating
         recenterTrigger += 1
@@ -220,6 +273,7 @@ final class NavigationEngine: NSObject, ObservableObject {
     func cancelPreview() {
         isNavigating = false
         flowMode = .idle
+        routeOptions = []
         routeCoords = []
         steps = []
         selectedPlace = nil
@@ -228,14 +282,23 @@ final class NavigationEngine: NSObject, ObservableObject {
     }
 
     func stopNavigation() {
+        if isNavigating, (selectedPlace != nil || sessionMaxLeft > 0 || sessionMaxRight > 0 || sessionMaxSpeed > 0) {
+            saveCurrentRideLog()
+        }
         isNavigating = false
         flowMode = .idle
+        routeOptions = []
         steps = []
         routeCoords = []
         selectedPlace = nil
         currentLanes = []
         nextRoadName = "已結束"
         pushRealtimePacket(location: locationMgr.location)
+    }
+
+    func clearRideLogs() {
+        rideLogs = []
+        UserDefaults.standard.removeObject(forKey: Self.rideLogsKey)
     }
 
     private func requestMapboxRoute(
@@ -246,7 +309,7 @@ final class NavigationEngine: NSObject, ObservableObject {
         startImmediately: Bool
     ) {
         let exclude = avoidTolls ? "&exclude=toll" : ""
-        let urlStr = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic/\(origin.longitude),\(origin.latitude);\(destination.longitude),\(destination.latitude)?steps=true&geometries=geojson&overview=full&language=zh-Hant\(exclude)&access_token=\(token)"
+        let urlStr = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic/\(origin.longitude),\(origin.latitude);\(destination.longitude),\(destination.latitude)?alternatives=true&steps=true&geometries=geojson&overview=full&language=zh-Hant\(exclude)&access_token=\(token)"
         guard let url = URL(string: urlStr) else { return }
 
         isLoading = true
@@ -269,72 +332,96 @@ final class NavigationEngine: NSObject, ObservableObject {
     private func parseMapboxDirections(data: Data, startImmediately: Bool) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let routes = json["routes"] as? [[String: Any]],
-              let route = routes.first,
-              let geom = route["geometry"] as? [String: Any],
-              let coordsRaw = geom["coordinates"] as? [[Double]],
-              let legs = route["legs"] as? [[String: Any]],
-              let leg = legs.first,
-              let rawSteps = leg["steps"] as? [[String: Any]] else {
+              !routes.isEmpty else {
             errorMessage = "無法解析 Mapbox 路線資料。"
             return
         }
 
-        let durationSec = route["duration"] as? Double ?? 0
-        let distMeters = route["distance"] as? Double ?? 0
-        previewEtaMin = max(1, Int(ceil(durationSec / 60.0)))
-        previewDistanceKm = distMeters / 1000.0
-
-        routeCoords = coordsRaw.compactMap { pair in
-            guard pair.count >= 2 else { return nil }
-            return CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0])
-        }
-
-        steps = rawSteps.map { step in
-            let maneuver = step["maneuver"] as? [String: Any] ?? [:]
-            let locArr = maneuver["location"] as? [Double] ?? [0, 0]
-            let mType = maneuver["type"] as? String ?? "turn"
-            let mMod = maneuver["modifier"] as? String ?? "straight"
-            let inst = maneuver["instruction"] as? String ?? ""
-            let name = (step["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "前方路段"
-            let dist = step["distance"] as? Double ?? 0
-
-            var encodedLanes: [UInt8] = []
-            var bearings: [Int16] = []
-
-            if let intersections = step["intersections"] as? [[String: Any]],
-               let firstInter = intersections.first {
-                if let bArr = firstInter["bearings"] as? [Int] {
-                    bearings = bArr.prefix(6).map { Int16($0) }
-                }
-                if let lanesArr = firstInter["lanes"] as? [[String: Any]] {
-                    for lane in lanesArr.prefix(8) {
-                        let valid = lane["valid"] as? Bool ?? false
-                        let inds = lane["indications"] as? [String] ?? []
-                        encodedLanes.append(Self.encodeLane(valid: valid, indications: inds))
-                    }
-                }
+        var parsedOptions: [RouteOption] = []
+        for (idx, route) in routes.prefix(3).enumerated() {
+            guard let geom = route["geometry"] as? [String: Any],
+                  let coordsRaw = geom["coordinates"] as? [[Double]],
+                  let legs = route["legs"] as? [[String: Any]],
+                  let leg = legs.first,
+                  let rawSteps = leg["steps"] as? [[String: Any]] else {
+                continue
             }
 
-            return NavStepModel(
-                instruction: inst,
-                roadName: name,
-                turnIcon: Self.mapTurnIcon(type: mType, modifier: mMod),
-                maneuverCoord: CLLocationCoordinate2D(
-                    latitude: locArr.count > 1 ? locArr[1] : 0,
-                    longitude: locArr.first ?? 0
-                ),
-                distanceMeters: dist,
-                lanes: encodedLanes,
-                branchBearings: bearings
-            )
+            let durationSec = route["duration"] as? Double ?? 0
+            let distMeters = route["distance"] as? Double ?? 0
+            let coords = coordsRaw.compactMap { pair -> CLLocationCoordinate2D? in
+                guard pair.count >= 2 else { return nil }
+                return CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0])
+            }
+            let parsedSteps: [NavStepModel] = rawSteps.map { step in
+                let maneuver = step["maneuver"] as? [String: Any] ?? [:]
+                let locArr = maneuver["location"] as? [Double] ?? [0, 0]
+                let mType = maneuver["type"] as? String ?? "turn"
+                let mMod = maneuver["modifier"] as? String ?? "straight"
+                let inst = maneuver["instruction"] as? String ?? ""
+                let name = (step["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "前方路段"
+                let dist = step["distance"] as? Double ?? 0
+
+                var encodedLanes: [UInt8] = []
+                var bearings: [Int16] = []
+
+                if let intersections = step["intersections"] as? [[String: Any]],
+                   let firstInter = intersections.first {
+                    if let bArr = firstInter["bearings"] as? [Int] {
+                        bearings = bArr.prefix(6).map { Int16($0) }
+                    }
+                    if let lanesArr = firstInter["lanes"] as? [[String: Any]] {
+                        for lane in lanesArr.prefix(8) {
+                            let valid = lane["valid"] as? Bool ?? false
+                            let inds = lane["indications"] as? [String] ?? []
+                            encodedLanes.append(Self.encodeLane(valid: valid, indications: inds))
+                        }
+                    }
+                }
+
+                return NavStepModel(
+                    instruction: inst,
+                    roadName: name,
+                    turnIcon: Self.mapTurnIcon(type: mType, modifier: mMod),
+                    maneuverCoord: CLLocationCoordinate2D(
+                        latitude: locArr.count > 1 ? locArr[1] : 0,
+                        longitude: locArr.first ?? 0
+                    ),
+                    distanceMeters: dist,
+                    lanes: encodedLanes,
+                    branchBearings: bearings
+                )
+            }
+
+            if !parsedSteps.isEmpty {
+                parsedOptions.append(RouteOption(
+                    id: idx,
+                    etaMin: max(1, Int(ceil(durationSec / 60.0))),
+                    distanceKm: distMeters / 1000.0,
+                    coords: coords,
+                    steps: parsedSteps
+                ))
+            }
         }
 
+        guard !parsedOptions.isEmpty else {
+            errorMessage = "搵唔到合適路線。"
+            return
+        }
+
+        routeOptions = parsedOptions
+        selectedRouteIdx = 0
+        routeCoords = parsedOptions[0].coords
+        steps = parsedOptions[0].steps
+        previewEtaMin = parsedOptions[0].etaMin
+        previewDistanceKm = parsedOptions[0].distanceKm
         currentStepIdx = min(1, max(0, steps.count - 1))
+
         if startImmediately {
-            isNavigating = !steps.isEmpty
-            flowMode = isNavigating ? .navigating : .idle
+            isNavigating = true
+            flowMode = .navigating
             updateForLocation(locationMgr.location)
-        } else if !steps.isEmpty {
+        } else {
             isNavigating = false
             flowMode = .preview
             fitRouteTrigger += 1
@@ -350,6 +437,10 @@ final class NavigationEngine: NSObject, ObservableObject {
         currentSpeedKmh = max(0, Int((loc.speed >= 0 ? loc.speed : 0) * 3.6))
 
         if isNavigating, !steps.isEmpty {
+            if currentSpeedKmh > sessionMaxSpeed {
+                sessionMaxSpeed = currentSpeedKmh
+            }
+
             // Check off-route > 45m with 15s cooldown
             if !routeCoords.isEmpty,
                Date().timeIntervalSince(lastRerouteAt) >= 15.0,
@@ -461,7 +552,7 @@ final class NavigationEngine: NSObject, ObservableObject {
         return result
     }
 
-    // MARK: - Recent Places Persistence
+    // MARK: - Persistence (Recent Places & Ride Logs)
 
     private func loadRecentPlaces() {
         guard let data = UserDefaults.standard.data(forKey: Self.recentKey),
@@ -476,6 +567,32 @@ final class NavigationEngine: NSObject, ObservableObject {
         recentPlaces = list
         if let data = try? JSONEncoder().encode(list) {
             UserDefaults.standard.set(data, forKey: Self.recentKey)
+        }
+    }
+
+    private func loadRideLogs() {
+        guard let data = UserDefaults.standard.data(forKey: Self.rideLogsKey),
+              let saved = try? JSONDecoder().decode([RideLogEntry].self, from: data) else { return }
+        rideLogs = saved
+    }
+
+    private func saveCurrentRideLog() {
+        let df = DateFormatter()
+        df.dateFormat = "MM/dd HH:mm"
+        let entry = RideLogEntry(
+            id: UUID().uuidString,
+            dateStr: df.string(from: Date()),
+            destination: selectedPlace?.name ?? nextRoadName,
+            maxLeftDeg: sessionMaxLeft,
+            maxRightDeg: sessionMaxRight,
+            maxSpeedKmh: sessionMaxSpeed
+        )
+        var list = rideLogs
+        list.insert(entry, at: 0)
+        if list.count > 15 { list = Array(list.prefix(15)) }
+        rideLogs = list
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: Self.rideLogsKey)
         }
     }
 

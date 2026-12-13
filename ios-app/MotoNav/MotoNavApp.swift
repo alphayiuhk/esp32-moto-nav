@@ -110,13 +110,18 @@ struct ContentView: View {
     private var activeMapExperience: some View {
         ZStack {
             GoogleMapView(
+                routeOptions: nav.routeOptions,
+                selectedRouteIdx: nav.selectedRouteIdx,
                 routeCoords: nav.routeCoords,
                 destination: nav.selectedPlace?.coordinate,
                 userLocation: nav.userLocation,
                 courseDeg: nav.currentCourseDeg,
                 isNavigating: nav.isNavigating,
                 recenterTrigger: nav.recenterTrigger,
-                fitRouteTrigger: nav.fitRouteTrigger
+                fitRouteTrigger: nav.fitRouteTrigger,
+                onSelectRoute: { idx in
+                    nav.selectRouteOption(idx)
+                }
             )
             .ignoresSafeArea()
 
@@ -303,6 +308,28 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                     }
 
+                    if nav.routeOptions.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(Array(nav.routeOptions.enumerated()), id: \.offset) { idx, opt in
+                                    let isSel = (idx == nav.selectedRouteIdx)
+                                    Button {
+                                        nav.selectRouteOption(idx)
+                                    } label: {
+                                        Text("路線 \(idx + 1) · \(opt.etaMin)分")
+                                            .font(.caption.bold())
+                                            .foregroundColor(isSel ? .white : .secondary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(isSel ? Color.blue.opacity(0.85) : Color(.secondarySystemBackground))
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(isSel ? Color.blue : Color.white.opacity(0.15), lineWidth: 1))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     HStack {
                         Toggle("避開收費隧道", isOn: $avoidTolls)
                             .font(.caption)
@@ -474,6 +501,40 @@ struct ContentView: View {
                         .onChange(of: avoidTolls) { newVal in
                             nav.updateAvoidTolls(newVal, mapboxToken: mapboxToken)
                         }
+                }
+                Section {
+                    if nav.rideLogs.isEmpty {
+                        Text("暫時未有行程紀錄，結束導航時會自動記錄最高傾角同車速。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(nav.rideLogs) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.destination)
+                                        .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                    Text(entry.dateStr)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("左 \(entry.maxLeftDeg)° / 右 \(entry.maxRightDeg)°")
+                                        .font(.caption.bold())
+                                        .foregroundColor(.yellow)
+                                    Text("最高 \(entry.maxSpeedKmh) km/h")
+                                        .font(.caption2)
+                                        .foregroundColor(.cyan)
+                                }
+                            }
+                        }
+                        Button("清除壓彎紀錄", role: .destructive) {
+                            nav.clearRideLogs()
+                        }
+                    }
+                } header: {
+                    Text("壓彎紀錄（Ride Log）")
                 }
             }
             .navigationTitle("導航與金鑰設定")

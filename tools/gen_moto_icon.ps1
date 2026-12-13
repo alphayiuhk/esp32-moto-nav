@@ -4,8 +4,8 @@ $srcPng = "C:\Users\alpha\.gemini\antigravity\brain\441b798d-e578-4cf8-ade4-30b0
 $outC = "c:\Users\alpha\Desktop\esp32\esp32-s3-moto-nav\firmware\main\moto_icon.c"
 $outH = "c:\Users\alpha\Desktop\esp32\esp32-s3-moto-nav\firmware\main\moto_icon.h"
 
-$w = 40
-$h = 56
+$w = 74
+$h = 104
 $stride = $w * 4
 
 $raw = [System.Drawing.Bitmap]::FromFile($srcPng)

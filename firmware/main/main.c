@@ -147,6 +147,11 @@ void app_main(void)
                 bsp_display_unlock();
             } else if (act == UI_ACTION_RESET_MAX_LEAN) {
                 imu_qmi8658_reset_max();
+            } else if (act == UI_ACTION_ZERO_IMU) {
+                imu_qmi8658_zero_lean();
+                bsp_display_lock(0);
+                ui_nav_notify_zeroed();
+                bsp_display_unlock();
             } else if (act == UI_ACTION_POWER_OFF) {
                 pmu_axp2101_power_off();
             }

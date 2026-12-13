@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "esp_timer.h"
 #include "lvgl.h"
 
 #define LCD_W 240
@@ -73,18 +74,21 @@ static lv_obj_t *s_bot_bar = NULL;
 static lv_obj_t *s_lbl_road = NULL;
 static lv_obj_t *s_lbl_status = NULL;
 
-/* Telemetry & Battery Page (safe x = 26..214 on top/bottom corners) */
+/* Telemetry & Hero SC77 Page (no top header, single-row degrees, one-row bottom) */
 static lv_obj_t *s_lean_arc = NULL;
 static lv_obj_t *s_road_line = NULL;
-static lv_point_precise_t s_road_line_pts[2] = {{48, 104}, {192, 104}};
+static lv_point_precise_t s_road_line_pts[2] = {{10, 146}, {230, 146}};
+static lv_obj_t *s_tick_line = NULL;
+static lv_point_precise_t s_tick_line_pts[2] = {{120, 26}, {120, 40}};
 static lv_obj_t *s_moto_img = NULL;
+static lv_obj_t *s_lbl_lean_max_l = NULL;
 static lv_obj_t *s_lbl_lean = NULL;
-static lv_obj_t *s_lbl_lean_max = NULL;
+static lv_obj_t *s_lbl_lean_max_r = NULL;
 static lv_obj_t *s_lbl_tel_batt = NULL;
 static lv_obj_t *s_lbl_tel_volt = NULL;
-static lv_obj_t *s_lbl_tel_state = NULL;
 static lv_obj_t *s_lbl_tel_bri = NULL;
 static lv_obj_t *s_lbl_tel_pwr = NULL;
+static uint64_t s_zero_toast_until_ms = 0;
 
 static void post_action(ui_action_t act)
 {
@@ -97,6 +101,7 @@ static void on_top_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_B
 static void on_map_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_ZOOM); }
 static void on_bot_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_PAGE); }
 static void on_lean_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_RESET_MAX_LEAN); }
+static void on_lean_long_press(lv_event_t *e) { (void)e; post_action(UI_ACTION_ZERO_IMU); }
 static void on_bri_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_BRIGHTNESS); }
 static void on_pwr_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_POWER_OFF); }
 static void on_back_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_PAGE); }
@@ -480,121 +485,123 @@ void ui_nav_init(void)
     lv_obj_set_style_border_color(s_cam_border, lv_color_hex(0xEF4444), 0);
     lv_obj_add_flag(s_cam_border, LV_OBJ_FLAG_HIDDEN);
 
-    /* ==================== PAGE 2: TELEMETRY + SC77 + BATTERY ==================== */
+    /* ==================== PAGE 2: HERO SC77 + ZEROING + ONE-ROW FOOTER ==================== */
     s_page_tel = lv_obj_create(scr);
     lv_obj_set_size(s_page_tel, LCD_W, LCD_H);
     style_clean_box(s_page_tel, 0x05070A);
     lv_obj_add_flag(s_page_tel, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *lbl_tel_hdr = lv_label_create(s_page_tel);
-    lv_obj_set_pos(lbl_tel_hdr, 28, 16);
-    lv_obj_set_style_text_font(lbl_tel_hdr, &font_hk_16, 0);
-    lv_obj_set_style_text_color(lbl_tel_hdr, lv_color_hex(0x38BDF8), 0);
-    lv_label_set_text(lbl_tel_hdr, "傾角與電池");
-
-    lv_obj_t *btn_back = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_back, 162, 13);
-    lv_obj_set_size(btn_back, 50, 26);
-    lv_obj_set_style_radius(btn_back, 8, 0);
-    lv_obj_set_style_bg_color(btn_back, lv_color_hex(0x1F2937), 0);
-    lv_obj_add_event_cb(btn_back, on_back_click, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lbl_back = lv_label_create(btn_back);
-    lv_obj_set_style_text_font(lbl_back, &font_hk_16, 0);
-    lv_label_set_text(lbl_back, "地圖");
-    lv_obj_center(lbl_back);
-
-    /* Road line under SC77 front tire contact patch (y = 104) */
+    /* Full-width Road line under SC77 front tire contact patch (y = 146) + 0 deg tick */
     s_road_line = lv_line_create(s_page_tel);
     lv_obj_set_style_line_width(s_road_line, 2, 0);
     lv_obj_set_style_line_color(s_road_line, lv_color_hex(0x374151), 0);
     lv_line_set_points(s_road_line, s_road_line_pts, 2);
 
-    /* Semi-circular Lean Angle Arc centered at (120, 104), d = 116 -> (62, 46) */
+    s_tick_line = lv_line_create(s_page_tel);
+    lv_obj_set_style_line_width(s_tick_line, 2, 0);
+    lv_obj_set_style_line_color(s_tick_line, lv_color_hex(0x6B7280), 0);
+    lv_line_set_points(s_tick_line, s_tick_line_pts, 2);
+
+    /* Full-width Semi-circular Lean Angle Arc centered at (120, 146), d = 224 -> (8, 34) */
     s_lean_arc = lv_arc_create(s_page_tel);
-    lv_obj_set_size(s_lean_arc, 116, 116);
-    lv_obj_set_pos(s_lean_arc, 62, 46);
+    lv_obj_set_size(s_lean_arc, 224, 224);
+    lv_obj_set_pos(s_lean_arc, 8, 34);
     lv_arc_set_bg_angles(s_lean_arc, 180, 360);
     lv_arc_set_range(s_lean_arc, -45, 45);
     lv_arc_set_mode(s_lean_arc, LV_ARC_MODE_SYMMETRICAL);
     lv_arc_set_value(s_lean_arc, 0);
     lv_obj_remove_style(s_lean_arc, NULL, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(s_lean_arc, 10, LV_PART_MAIN);
+    lv_obj_remove_flag(s_lean_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(s_lean_arc, 12, LV_PART_MAIN);
     lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(0x1F2937), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_lean_arc, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_lean_arc, 12, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(0xFACC15), LV_PART_INDICATOR);
-    lv_obj_add_event_cb(s_lean_arc, on_lean_click, LV_EVENT_CLICKED, NULL);
 
-    /* Honda CBR1000RR Fireblade SP (SC77) Front-View Sprite (40x56, pivot at tire contact 20,55) */
+    /* 4x Enlarged Honda CBR1000RR Fireblade SP (SC77) Front-View Sprite (74x104, pivot 37,103 -> 120,146) */
     s_moto_img = lv_image_create(s_page_tel);
     lv_image_set_src(s_moto_img, &moto_icon);
-    lv_obj_set_pos(s_moto_img, 100, 49);
-    lv_image_set_pivot(s_moto_img, 20, 55);
+    lv_obj_set_pos(s_moto_img, 83, 43);
+    lv_image_set_pivot(s_moto_img, 37, 103);
     lv_image_set_antialias(s_moto_img, true);
-    lv_obj_add_flag(s_moto_img, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_moto_img, on_lean_click, LV_EVENT_CLICKED, NULL);
+
+    /* Single Row of Degree Readouts (y = 176..196, zero clutter) */
+    s_lbl_lean_max_l = lv_label_create(s_page_tel);
+    lv_obj_set_pos(s_lbl_lean_max_l, 14, 178);
+    lv_obj_set_width(s_lbl_lean_max_l, 66);
+    lv_obj_set_style_text_align(s_lbl_lean_max_l, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_font(s_lbl_lean_max_l, &font_hk_16, 0);
+    lv_obj_set_style_text_color(s_lbl_lean_max_l, lv_color_hex(0x34D399), 0);
+    lv_label_set_text(s_lbl_lean_max_l, "左最 0°");
 
     s_lbl_lean = lv_label_create(s_page_tel);
-    lv_obj_set_pos(s_lbl_lean, 20, 109);
-    lv_obj_set_width(s_lbl_lean, 200);
+    lv_obj_set_pos(s_lbl_lean, 76, 176);
+    lv_obj_set_width(s_lbl_lean, 88);
     lv_obj_set_style_text_align(s_lbl_lean, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_lbl_lean, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0xFFFFFF), 0);
     lv_label_set_text(s_lbl_lean, "直立 0°");
 
-    s_lbl_lean_max = lv_label_create(s_page_tel);
-    lv_obj_set_pos(s_lbl_lean_max, 18, 128);
-    lv_obj_set_width(s_lbl_lean_max, 204);
-    lv_obj_set_style_text_align(s_lbl_lean_max, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_lbl_lean_max, &font_hk_16, 0);
-    lv_obj_set_style_text_color(s_lbl_lean_max, lv_color_hex(0x34D399), 0);
-    lv_label_set_text(s_lbl_lean_max, "最高 左:0° 右:0° (點重設)");
+    s_lbl_lean_max_r = lv_label_create(s_page_tel);
+    lv_obj_set_pos(s_lbl_lean_max_r, 160, 178);
+    lv_obj_set_width(s_lbl_lean_max_r, 66);
+    lv_obj_set_style_text_align(s_lbl_lean_max_r, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_font(s_lbl_lean_max_r, &font_hk_16, 0);
+    lv_obj_set_style_text_color(s_lbl_lean_max_r, lv_color_hex(0x34D399), 0);
+    lv_label_set_text(s_lbl_lean_max_r, "右最 0°");
 
-    /* Battery Panel Card (y = 148..218) */
-    lv_obj_t *batt_card = lv_obj_create(s_page_tel);
-    lv_obj_set_pos(batt_card, 14, 148);
-    lv_obj_set_size(batt_card, 212, 70);
-    style_clean_box(batt_card, 0x111827);
-    lv_obj_set_style_radius(batt_card, 12, 0);
-    lv_obj_set_style_border_width(batt_card, 1, 0);
-    lv_obj_set_style_border_color(batt_card, lv_color_hex(0x374151), 0);
+    /* Transparent Touch Overlay above Gauge+SC77+Degrees: Short Tap = Reset Max, Long Press = Zero IMU */
+    lv_obj_t *lean_hit = lv_obj_create(s_page_tel);
+    lv_obj_set_pos(lean_hit, 0, 18);
+    lv_obj_set_size(lean_hit, LCD_W, 198);
+    lv_obj_remove_flag(lean_hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(lean_hit, 0, 0);
+    lv_obj_set_style_bg_opa(lean_hit, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(lean_hit, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(lean_hit, on_lean_click, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(lean_hit, on_lean_long_press, LV_EVENT_LONG_PRESSED, NULL);
 
-    s_lbl_tel_batt = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_batt, 12, 6);
-    lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x4ADE80), 0);
-    lv_label_set_text(s_lbl_tel_batt, "--%");
+    /* One-Row Bottom Strip (y = 222..258, x = 24..216): Battery/USB (tap->Map) + Brightness + Power Off */
+    lv_obj_t *btn_batt = lv_button_create(s_page_tel);
+    lv_obj_set_pos(btn_batt, 24, 222);
+    lv_obj_set_size(btn_batt, 72, 36);
+    style_clean_box(btn_batt, 0x111827);
+    lv_obj_set_style_radius(btn_batt, 10, 0);
+    lv_obj_set_style_border_width(btn_batt, 1, 0);
+    lv_obj_set_style_border_color(btn_batt, lv_color_hex(0x374151), 0);
+    lv_obj_add_event_cb(btn_batt, on_back_click, LV_EVENT_CLICKED, NULL);
 
-    s_lbl_tel_volt = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_volt, 114, 10);
-    lv_obj_set_width(s_lbl_tel_volt, 86);
-    lv_obj_set_style_text_align(s_lbl_tel_volt, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_style_text_font(s_lbl_tel_volt, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_lbl_tel_volt, lv_color_hex(0xF3F4F6), 0);
+    s_lbl_tel_batt = lv_label_create(btn_batt);
+    lv_obj_set_pos(s_lbl_tel_batt, 0, 3);
+    lv_obj_set_width(s_lbl_tel_batt, 70);
+    lv_obj_set_style_text_align(s_lbl_tel_batt, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
+    lv_label_set_text(s_lbl_tel_batt, "USB");
+
+    s_lbl_tel_volt = lv_label_create(btn_batt);
+    lv_obj_set_pos(s_lbl_tel_volt, 0, 18);
+    lv_obj_set_width(s_lbl_tel_volt, 70);
+    lv_obj_set_style_text_align(s_lbl_tel_volt, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_lbl_tel_volt, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_lbl_tel_volt, lv_color_hex(0x9CA3AF), 0);
     lv_label_set_text(s_lbl_tel_volt, "0.00V");
 
-    s_lbl_tel_state = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_state, 12, 43);
-    lv_obj_set_width(s_lbl_tel_state, 188);
-    lv_label_set_long_mode(s_lbl_tel_state, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_font(s_lbl_tel_state, &font_hk_16, 0);
-    lv_obj_set_style_text_color(s_lbl_tel_state, lv_color_hex(0x9CA3AF), 0);
-    lv_label_set_text(s_lbl_tel_state, "電池檢測中...");
-
-    /* Bottom Action Buttons safely padded inside x=26..214, y=224..260 */
     lv_obj_t *btn_bri = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_bri, 26, 224);
-    lv_obj_set_size(btn_bri, 89, 36);
+    lv_obj_set_pos(btn_bri, 102, 222);
+    lv_obj_set_size(btn_bri, 54, 36);
     lv_obj_set_style_radius(btn_bri, 10, 0);
+    lv_obj_set_style_border_width(btn_bri, 1, 0);
+    lv_obj_set_style_border_color(btn_bri, lv_color_hex(0x334155), 0);
     lv_obj_set_style_bg_color(btn_bri, lv_color_hex(0x1E293B), 0);
     lv_obj_add_event_cb(btn_bri, on_bri_click, LV_EVENT_CLICKED, NULL);
     s_lbl_tel_bri = lv_label_create(btn_bri);
     lv_obj_set_style_text_font(s_lbl_tel_bri, &font_hk_16, 0);
-    lv_label_set_text(s_lbl_tel_bri, "亮度 100%");
+    lv_label_set_text(s_lbl_tel_bri, "亮100%");
     lv_obj_center(s_lbl_tel_bri);
 
     lv_obj_t *btn_pwr = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_pwr, 125, 224);
-    lv_obj_set_size(btn_pwr, 89, 36);
+    lv_obj_set_pos(btn_pwr, 162, 222);
+    lv_obj_set_size(btn_pwr, 54, 36);
     lv_obj_set_style_radius(btn_pwr, 10, 0);
     lv_obj_set_style_bg_color(btn_pwr, lv_color_hex(0x7F1D1D), 0);
     lv_obj_add_event_cb(btn_pwr, on_pwr_click, LV_EVENT_CLICKED, NULL);
@@ -778,7 +785,7 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
     }
     lv_label_set_text(s_lbl_status, buf);
 
-    /* 6. Telemetry Page: CBR1000RR SC77 + Lean Arc + Battery */
+    /* 6. Telemetry Page: 4x Hero CBR1000RR SC77 + Single-Row Degrees + One-Row Footer */
     int lean_i = (int)lroundf(st->imu.lean_deg);
     if (lean_i < -45) lean_i = -45;
     if (lean_i > 45) lean_i = 45;
@@ -790,54 +797,60 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
 
     lv_image_set_rotation(s_moto_img, lean_i * 10);
 
-    if (!st->imu.ok) {
-        lv_label_set_text(s_lbl_lean, "IMU 未就緒");
-    } else if (lean_i < 0) {
-        snprintf(buf, sizeof(buf), "左傾 %d°", -lean_i);
-        lv_label_set_text(s_lbl_lean, buf);
-    } else if (lean_i > 0) {
-        snprintf(buf, sizeof(buf), "右傾 %d°", lean_i);
-        lv_label_set_text(s_lbl_lean, buf);
+    uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000ULL);
+    if (now_ms < s_zero_toast_until_ms) {
+        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0x38BDF8), 0);
+        lv_label_set_text(s_lbl_lean, "已歸零");
     } else {
-        lv_label_set_text(s_lbl_lean, "直立 0°");
+        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0xFFFFFF), 0);
+        if (!st->imu.ok) {
+            lv_label_set_text(s_lbl_lean, "IMU --");
+        } else if (lean_i < 0) {
+            snprintf(buf, sizeof(buf), "左傾 %d°", -lean_i);
+            lv_label_set_text(s_lbl_lean, buf);
+        } else if (lean_i > 0) {
+            snprintf(buf, sizeof(buf), "右傾 %d°", lean_i);
+            lv_label_set_text(s_lbl_lean, buf);
+        } else {
+            lv_label_set_text(s_lbl_lean, "直立 0°");
+        }
     }
 
-    snprintf(buf, sizeof(buf), "最高 左:%d° 右:%d° (點重設)",
-             (int)lroundf(st->imu.max_left_deg),
-             (int)lroundf(st->imu.max_right_deg));
-    lv_label_set_text(s_lbl_lean_max, buf);
+    snprintf(buf, sizeof(buf), "左最 %d°", (int)lroundf(st->imu.max_left_deg));
+    lv_label_set_text(s_lbl_lean_max_l, buf);
+    snprintf(buf, sizeof(buf), "右最 %d°", (int)lroundf(st->imu.max_right_deg));
+    lv_label_set_text(s_lbl_lean_max_r, buf);
 
     if (!st->pmu.ok) {
         lv_label_set_text(s_lbl_tel_batt, "--%");
+        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x9CA3AF), 0);
         lv_label_set_text(s_lbl_tel_volt, "0.00V");
-        lv_label_set_text(s_lbl_tel_state, "PMU 離線");
     } else if (!st->pmu.bat_present) {
         lv_label_set_text(s_lbl_tel_batt, "USB");
         lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
         snprintf(buf, sizeof(buf), "%.2fV", (double)st->pmu.vbus_mv / 1000.0);
         lv_label_set_text(s_lbl_tel_volt, buf);
-        lv_label_set_text(s_lbl_tel_state, "未接鋰電池 (純 USB)");
     } else {
-        snprintf(buf, sizeof(buf), "%u%%", st->pmu.percent);
+        if (st->pmu.is_charging) {
+            snprintf(buf, sizeof(buf), "%u%%+", st->pmu.percent);
+            lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
+        } else {
+            snprintf(buf, sizeof(buf), "%u%%", st->pmu.percent);
+            uint32_t col = (st->pmu.percent <= 15) ? 0xEF4444 : 0x4ADE80;
+            lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(col), 0);
+        }
         lv_label_set_text(s_lbl_tel_batt, buf);
-        uint32_t col = st->pmu.is_charging ? 0x38BDF8 :
-                       (st->pmu.percent <= 15) ? 0xEF4444 : 0x4ADE80;
-        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(col), 0);
-
         snprintf(buf, sizeof(buf), "%.2fV", (double)st->pmu.bat_mv / 1000.0);
         lv_label_set_text(s_lbl_tel_volt, buf);
-
-        if (st->pmu.charge_done) {
-            lv_label_set_text(s_lbl_tel_state, "已充滿 (USB)");
-        } else if (st->pmu.is_charging) {
-            lv_label_set_text(s_lbl_tel_state, "充電中 (300mA LiPo)");
-        } else {
-            lv_label_set_text(s_lbl_tel_state, "電池供電中");
-        }
     }
 
-    snprintf(buf, sizeof(buf), "亮度 %u%%", brightness_pct);
+    snprintf(buf, sizeof(buf), "亮%u%%", brightness_pct);
     lv_label_set_text(s_lbl_tel_bri, buf);
+}
+
+void ui_nav_notify_zeroed(void)
+{
+    s_zero_toast_until_ms = (uint64_t)(esp_timer_get_time() / 1000ULL) + 1400ULL;
 }
 
 void ui_nav_set_page(ui_page_t page)

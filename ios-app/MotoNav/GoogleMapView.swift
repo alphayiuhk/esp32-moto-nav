@@ -3,6 +3,8 @@ import GoogleMaps
 import CoreLocation
 
 struct GoogleMapView: UIViewRepresentable {
+    var routeOptions: [RouteOption]
+    var selectedRouteIdx: Int
     var routeCoords: [CLLocationCoordinate2D]
     var destination: CLLocationCoordinate2D?
     var userLocation: CLLocationCoordinate2D?
@@ -10,20 +12,21 @@ struct GoogleMapView: UIViewRepresentable {
     var isNavigating: Bool
     var recenterTrigger: Int
     var fitRouteTrigger: Int
+    var onSelectRoute: ((Int) -> Void)?
 
     private static let darkStyleJSON = """
     [
       {"elementType":"geometry","stylers":[{"color":"#1d2c4d"}]},
       {"elementType":"labels.text.fill","stylers":[{"color":"#8ec3b9"}]},
       {"elementType":"labels.text.stroke","stylers":[{"color":"#1a3646"}]},
-      {"featureType":"road","elementType":"geometry","stylers":[{"color":"#304a7d"}]},
-      {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#2c6675"}]},
-      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#0e1626"}]}
+      {"featureType":"road","stylers":[{"color":"#304a7d"}]},
+      {"featureType":"road.highway","stylers":[{"color":"#2c6675"}]},
+      {"featureType":"water","stylers":[{"color":"#0e1626"}]}
     ]
     """
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(onSelectRoute: onSelectRoute)
     }
 
     func makeUIView(context: Context) -> GMSMapView {
@@ -34,7 +37,8 @@ struct GoogleMapView: UIViewRepresentable {
         mapView.isTrafficEnabled = true
         mapView.settings.myLocationButton = false
         mapView.settings.compassButton = false
-        mapView.padding = UIEdgeInsets(top: 84, left: 12, bottom: 168, right: 12)
+        mapView.padding = UIEdgeInsets(top: 84, left: 12, bottom: 184, right: 12)
+        mapView.delegate = context.coordinator
         if let style = try? GMSMapStyle(jsonString: Self.darkStyleJSON) {
             mapView.mapStyle = style
         }
@@ -43,28 +47,53 @@ struct GoogleMapView: UIViewRepresentable {
 
     func updateUIView(_ mapView: GMSMapView, context: Context) {
         let coord = context.coordinator
+        coord.onSelectRoute = onSelectRoute
 
-        // Update Polyline
-        if coord.lastRouteCount != routeCoords.count ||
+        // Rebuild Polylines when route selection or route geometry changes
+        if coord.lastSelectedIdx != selectedRouteIdx ||
+           coord.lastOptionCount != routeOptions.count ||
+           coord.lastRouteCount != routeCoords.count ||
            coord.lastFirstLat != routeCoords.first?.latitude ||
            coord.lastLastLat != routeCoords.last?.latitude {
-            coord.routePolyline?.map = nil
+            for poly in coord.polylines { poly.map = nil }
+            coord.polylines.removeAll()
             coord.destMarker?.map = nil
 
-            if routeCoords.count >= 2 {
+            if !isNavigating && routeOptions.count > 1 {
+                for (idx, opt) in routeOptions.enumerated() where opt.coords.count >= 2 {
+                    let path = GMSMutablePath()
+                    for c in opt.coords { path.add(c) }
+                    let poly = GMSPolyline(path: path)
+                    let isSel = (idx == selectedRouteIdx)
+                    poly.strokeWidth = isSel ? 7 : 5
+                    poly.strokeColor = isSel
+                        ? UIColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 1.0)
+                        : UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 0.85)
+                    poly.zIndex = isSel ? 2 : 1
+                    poly.isTappable = true
+                    poly.userData = idx
+                    poly.map = mapView
+                    coord.polylines.append(poly)
+                }
+            } else if routeCoords.count >= 2 {
                 let path = GMSMutablePath()
                 for c in routeCoords { path.add(c) }
                 let poly = GMSPolyline(path: path)
                 poly.strokeWidth = 6
                 poly.strokeColor = UIColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 1.0)
+                poly.zIndex = 2
                 poly.map = mapView
-                coord.routePolyline = poly
+                coord.polylines.append(poly)
             }
+
             if let dest = destination {
                 let marker = GMSMarker(position: dest)
                 marker.map = mapView
                 coord.destMarker = marker
             }
+
+            coord.lastSelectedIdx = selectedRouteIdx
+            coord.lastOptionCount = routeOptions.count
             coord.lastRouteCount = routeCoords.count
             coord.lastFirstLat = routeCoords.first?.latitude
             coord.lastLastLat = routeCoords.last?.latitude
@@ -116,9 +145,12 @@ struct GoogleMapView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator {
-        var routePolyline: GMSPolyline?
+    final class Coordinator: NSObject, GMSMapViewDelegate {
+        var onSelectRoute: ((Int) -> Void)?
+        var polylines: [GMSPolyline] = []
         var destMarker: GMSMarker?
+        var lastSelectedIdx = -1
+        var lastOptionCount = 0
         var lastRouteCount = 0
         var lastFirstLat: Double?
         var lastLastLat: Double?
@@ -126,5 +158,15 @@ struct GoogleMapView: UIViewRepresentable {
         var lastFitTrigger = 0
         var didInitialCenter = false
         var lastFollowUpdate = Date.distantPast
+
+        init(onSelectRoute: ((Int) -> Void)?) {
+            self.onSelectRoute = onSelectRoute
+        }
+
+        func mapView(_ mapView: GMSMapView, didTap overlay: GMSOverlay) {
+            if let idx = overlay.userData as? Int {
+                onSelectRoute?(idx)
+            }
+        }
     }
 }
