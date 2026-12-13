@@ -81,11 +81,13 @@ final class NavigationEngine: NSObject, ObservableObject {
     private let locationMgr = CLLocationManager()
     private weak var ble: BLEManager?
     private var bleCancellable: AnyCancellable?
+    private var bleReadyCancellable: AnyCancellable?
     private var steps: [NavStepModel] = []
     private var currentStepIdx = 0
     private var lastGeomSentAt = Date.distantPast
     private var lastRerouteAt = Date.distantPast
     private var lastRoadSent = ""
+    private var lastRoadSentAt = Date.distantPast
     private var activeMapboxToken = ""
     private var activeAvoidTolls = false
 
@@ -118,6 +120,15 @@ final class NavigationEngine: NSObject, ObservableObject {
                 } else if deg > 0 && deg > self.sessionMaxRight {
                     self.sessionMaxRight = deg
                 }
+            }
+        bleReadyCancellable = ble.$isReady
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] ready in
+                guard let self, ready else { return }
+                self.lastRoadSent = ""
+                self.lastRoadSentAt = .distantPast
+                self.lastGeomSentAt = .distantPast
+                self.pushRealtimePacket(location: self.locationMgr.location)
             }
     }
 
@@ -255,6 +266,9 @@ final class NavigationEngine: NSObject, ObservableObject {
         previewEtaMin = chosen.etaMin
         previewDistanceKm = chosen.distanceKm
         currentStepIdx = min(1, max(0, steps.count - 1))
+        lastRoadSent = ""
+        lastRoadSentAt = .distantPast
+        lastGeomSentAt = .distantPast
         fitRouteTrigger += 1
     }
 
@@ -264,10 +278,22 @@ final class NavigationEngine: NSObject, ObservableObject {
         sessionMaxLeft = 0
         sessionMaxRight = 0
         sessionMaxSpeed = 0
+        lastRoadSent = ""
+        lastRoadSentAt = .distantPast
+        lastGeomSentAt = .distantPast
         isNavigating = true
         flowMode = .navigating
         recenterTrigger += 1
-        updateForLocation(locationMgr.location)
+        if let loc = locationMgr.location {
+            updateForLocation(loc)
+        } else {
+            let active = steps[currentStepIdx]
+            distanceToTurnM = max(0, Int(active.distanceMeters))
+            currentTurnIcon = active.turnIcon
+            currentLanes = active.lanes
+            nextRoadName = active.roadName
+            pushRealtimePacket(location: nil)
+        }
     }
 
     func cancelPreview() {
@@ -353,7 +379,7 @@ final class NavigationEngine: NSObject, ObservableObject {
                 guard pair.count >= 2 else { return nil }
                 return CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0])
             }
-            let parsedSteps: [NavStepModel] = rawSteps.map { step in
+            let parsedSteps: [NavStepModel] = rawSteps.enumerated().map { sIdx, step in
                 let maneuver = step["maneuver"] as? [String: Any] ?? [:]
                 let locArr = maneuver["location"] as? [Double] ?? [0, 0]
                 let mType = maneuver["type"] as? String ?? "turn"
@@ -376,6 +402,20 @@ final class NavigationEngine: NSObject, ObservableObject {
                             let inds = lane["indications"] as? [String] ?? []
                             encodedLanes.append(Self.encodeLane(valid: valid, indications: inds))
                         }
+                    }
+                }
+                if sIdx > 0,
+                   let prevInters = rawSteps[sIdx - 1]["intersections"] as? [[String: Any]],
+                   let prevLast = prevInters.last {
+                    if encodedLanes.isEmpty, let lanesArr = prevLast["lanes"] as? [[String: Any]] {
+                        for lane in lanesArr.prefix(8) {
+                            let valid = lane["valid"] as? Bool ?? false
+                            let inds = lane["indications"] as? [String] ?? []
+                            encodedLanes.append(Self.encodeLane(valid: valid, indications: inds))
+                        }
+                    }
+                    if bearings.isEmpty, let bArr = prevLast["bearings"] as? [Int] {
+                        bearings = bArr.prefix(6).map { Int16($0) }
                     }
                 }
 
@@ -508,17 +548,21 @@ final class NavigationEngine: NSObject, ObservableObject {
             minute: minute
         )
 
-        if nextRoadName != lastRoadSent {
-            lastRoadSent = nextRoadName
-            ble.sendRoadName(nextRoadName)
+        if nextRoadName != lastRoadSent || now.timeIntervalSince(lastRoadSentAt) >= 4.0 {
+            if ble.sendRoadName(nextRoadName) {
+                lastRoadSent = nextRoadName
+                lastRoadSentAt = now
+            }
         }
 
-        if let loc = location, now.timeIntervalSince(lastGeomSentAt) >= 1.5 {
-            lastGeomSentAt = now
-            // Send North-Up (east_m, north_m) + True-North branch bearings for ESP32 25Hz IMU rotation
-            let pts = computeNorthUpPoints(origin: loc.coordinate)
+        if let originCoord = location?.coordinate ?? userLocation ?? routeCoords.first,
+           now.timeIntervalSince(lastGeomSentAt) >= 1.5 {
+            // Send North-Up (east_m, north_m) + True-North branch bearings for ESP32 50Hz IMU rotation
+            let pts = computeNorthUpPoints(origin: originCoord)
             let branches = (currentStepIdx < steps.count) ? steps[currentStepIdx].branchBearings : []
-            ble.sendGeometry(points: pts, branchBearings: branches)
+            if ble.sendGeometry(points: pts, branchBearings: branches) {
+                lastGeomSentAt = now
+            }
         }
     }
 

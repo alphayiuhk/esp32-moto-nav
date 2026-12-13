@@ -9,6 +9,7 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_att.h"
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -343,6 +344,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             ESP_LOGI(TAG, "iPhone connected (handle=%d)", s_conn_handle);
             if (xSemaphoreTake(s_state_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
                 s_state.ble_connected = true;
+                s_heading_init = false;
                 xSemaphoreGive(s_state_mux);
             }
         } else {
@@ -469,6 +471,7 @@ esp_err_t nav_ble_init(void)
     ble_hs_cfg.reset_cb = on_reset_cb;
     ble_hs_cfg.sync_cb = on_sync_cb;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_att_set_preferred_mtu(256);
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -513,7 +516,7 @@ void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t 
             if (imu->ok && dt_sec > 0.0f && dt_sec < 0.25f) {
                 s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + imu->yaw_rate_dps * dt_sec);
             }
-            if (s_state.ble_connected && s_state.nav_active &&
+            if (s_state.ble_connected &&
                 s_state.speed_kmh >= 10 && s_state.heading_deg >= 0) {
                 float target = wrap_deg360((float)s_state.heading_deg);
                 float diff = target - s_state.fused_heading_deg;

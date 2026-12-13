@@ -10,6 +10,7 @@ final class BLEManager: NSObject, ObservableObject {
     static let batteryChrUUID  = CBUUID(string: "A0B1C2D3-E4F5-4A5B-8C9D-0E1F2A3B4C61")
 
     @Published var isConnected = false
+    @Published var isReady = false
     @Published var statusText = "搜尋 MotoNav-S3 中..."
     @Published var espBatteryPercent: Int? = nil
     @Published var espBatteryCharging = false
@@ -77,8 +78,9 @@ final class BLEManager: NSObject, ObservableObject {
         p.writeValue(data, for: chr, type: .withoutResponse)
     }
 
-    func sendGeometry(points: [(Int16, Int16)], branchBearings: [Int16]) {
-        guard let p = peripheral, let chr = geomChr, isConnected else { return }
+    @discardableResult
+    func sendGeometry(points: [(Int16, Int16)], branchBearings: [Int16]) -> Bool {
+        guard let p = peripheral, let chr = geomChr, isConnected else { return false }
         var data = Data()
         let ptCnt = min(points.count, 32)
         let brCnt = min(branchBearings.count, 6)
@@ -98,14 +100,16 @@ final class BLEManager: NSObject, ObservableObject {
             appendLE(&data, i < brCnt ? branchBearings[i] : Int16(0))
         }
         p.writeValue(data, for: chr, type: .withoutResponse)
+        return true
     }
 
-    func sendRoadName(_ name: String) {
-        guard let p = peripheral, let chr = textChr, isConnected else { return }
+    @discardableResult
+    func sendRoadName(_ name: String) -> Bool {
+        guard let p = peripheral, let chr = textChr, isConnected else { return false }
         let clipped = String(name.prefix(28))
-        if let utf8 = clipped.data(using: .utf8) {
-            p.writeValue(utf8, for: chr, type: .withoutResponse)
-        }
+        guard let utf8 = clipped.data(using: .utf8) else { return false }
+        p.writeValue(utf8, for: chr, type: .withoutResponse)
+        return true
     }
 
     private func appendLE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
@@ -120,6 +124,7 @@ extension BLEManager: CBCentralManagerDelegate {
             reconnect()
         } else {
             isConnected = false
+            isReady = false
             statusText = "藍牙未開啟"
         }
     }
@@ -137,6 +142,7 @@ extension BLEManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         isConnected = true
+        isReady = false
         statusText = "已連線 MotoNav-S3"
         peripheral.discoverServices([Self.serviceUUID])
     }
@@ -145,6 +151,7 @@ extension BLEManager: CBCentralManagerDelegate {
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
         isConnected = false
+        isReady = false
         realtimeChr = nil
         geomChr = nil
         textChr = nil
@@ -181,6 +188,11 @@ extension BLEManager: CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: chr)
                 peripheral.readValue(for: chr)
             default: break
+            }
+        }
+        if realtimeChr != nil && geomChr != nil && textChr != nil {
+            DispatchQueue.main.async {
+                self.isReady = true
             }
         }
     }

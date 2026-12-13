@@ -284,22 +284,28 @@ void ui_nav_init(void)
     lv_obj_set_style_border_color(s_roundabout_circle, lv_color_hex(0x374151), 0);
     lv_obj_add_flag(s_roundabout_circle, LV_OBJ_FLAG_HIDDEN);
 
-    /* Branch / cross-road vector lines */
+    /* Branch / cross-road vector lines (locked to full map container size to prevent LVGL clipping) */
     for (int i = 0; i < UI_MAX_BRANCHES; i++) {
         s_branch_lines[i] = lv_line_create(s_map_cont);
+        lv_obj_set_pos(s_branch_lines[i], 0, 0);
+        lv_obj_set_size(s_branch_lines[i], LCD_W, MAP_H);
         lv_obj_set_style_line_width(s_branch_lines[i], 10, 0);
         lv_obj_set_style_line_color(s_branch_lines[i], lv_color_hex(0x374151), 0);
         lv_obj_set_style_line_rounded(s_branch_lines[i], true, 0);
         lv_obj_add_flag(s_branch_lines[i], LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* Route glow + crisp core */
+    /* Route glow + crisp core (full map container bounds) */
     s_route_glow = lv_line_create(s_map_cont);
+    lv_obj_set_pos(s_route_glow, 0, 0);
+    lv_obj_set_size(s_route_glow, LCD_W, MAP_H);
     lv_obj_set_style_line_width(s_route_glow, 9, 0);
     lv_obj_set_style_line_color(s_route_glow, lv_color_hex(0x16A34A), 0);
     lv_obj_set_style_line_rounded(s_route_glow, true, 0);
 
     s_route_core = lv_line_create(s_map_cont);
+    lv_obj_set_pos(s_route_core, 0, 0);
+    lv_obj_set_size(s_route_core, LCD_W, MAP_H);
     lv_obj_set_style_line_width(s_route_core, 3, 0);
     lv_obj_set_style_line_color(s_route_core, lv_color_hex(0x86EFAC), 0);
     lv_obj_set_style_line_rounded(s_route_core, true, 0);
@@ -718,19 +724,48 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         lv_obj_add_flag(s_route_core, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* Pivot intersection at route pt[1] (or roundabout center when TURN_ROUNDABOUT) */
+    /* Pivot intersection: Demo uses pts[1] / roundabout center; BLE interpolates st->dist_m along polyline */
     int32_t piv_x = MAP_RIDER_X;
     int32_t piv_y = rider_y - 56;
-    if (st->turn_icon == TURN_ROUNDABOUT && pt_cnt >= 8) {
-        piv_x = (s_route_pts[1].x + s_route_pts[pt_cnt - 2].x) / 2;
-        piv_y = (s_route_pts[1].y + s_route_pts[pt_cnt - 2].y) / 2;
+    if (st->demo_mode) {
+        if (st->turn_icon == TURN_ROUNDABOUT && pt_cnt >= 8) {
+            piv_x = (s_route_pts[1].x + s_route_pts[pt_cnt - 2].x) / 2;
+            piv_y = (s_route_pts[1].y + s_route_pts[pt_cnt - 2].y) / 2;
+        } else if (pt_cnt >= 2) {
+            piv_x = s_route_pts[1].x;
+            piv_y = s_route_pts[1].y;
+        }
     } else if (pt_cnt >= 2) {
-        piv_x = s_route_pts[1].x;
-        piv_y = s_route_pts[1].y;
+        float target_m = (float)st->dist_m;
+        float cum_m = hypotf((float)st->pts[1][0], (float)st->pts[1][1]);
+        float piv_e = (float)st->pts[pt_cnt - 1][0];
+        float piv_n = (float)st->pts[pt_cnt - 1][1];
+        if (target_m <= cum_m || pt_cnt == 2) {
+            piv_e = (float)st->pts[1][0];
+            piv_n = (float)st->pts[1][1];
+        } else {
+            for (uint8_t i = 1; i + 1 < pt_cnt; i++) {
+                float dx = (float)st->pts[i + 1][0] - (float)st->pts[i][0];
+                float dy = (float)st->pts[i + 1][1] - (float)st->pts[i][1];
+                float seg = hypotf(dx, dy);
+                if (cum_m + seg >= target_m && seg > 0.5f) {
+                    float t = (target_m - cum_m) / seg;
+                    piv_e = (float)st->pts[i][0] + dx * t;
+                    piv_n = (float)st->pts[i][1] + dy * t;
+                    break;
+                }
+                cum_m += seg;
+            }
+        }
+        float rx = piv_e * cos_h - piv_n * sin_h;
+        float ry = piv_e * sin_h + piv_n * cos_h;
+        piv_x = MAP_RIDER_X + (int32_t)lroundf(rx * scale);
+        piv_y = rider_y - (int32_t)lroundf(ry * scale);
     }
 
+    bool show_branches = st->demo_mode || st->nav_active;
     for (int i = 0; i < UI_MAX_BRANCHES; i++) {
-        if (i < st->branch_count) {
+        if (show_branches && i < st->branch_count) {
             float rel_deg = (float)st->branch_bearings[i] - st->fused_heading_deg;
             float rad = rel_deg * ((float)M_PI / 180.0f);
             int32_t bx = piv_x + (int32_t)lroundf(sinf(rad) * 140.0f);
