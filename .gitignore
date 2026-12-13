@@ -1,0 +1,15 @@
+# ESP-IDF build artifacts & local sdkconfig
+firmware/build/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# iOS XcodeGen / Xcode build outputs
+ios-app/build/
+ios-app/*.xcodeproj/
+ios-app/Payload/
+ios-app/*.ipa
+
+# OS / Editor
+.DS_Store
+Thumbs.db

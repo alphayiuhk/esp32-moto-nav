@@ -1,0 +1,49 @@
+name: Build iOS Companion IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project MotoNav.xcodeproj \
+            -scheme MotoNav \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package MotoNav.ipa
+        working-directory: ios-app
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MotoNav.app Payload/
+          zip -qry MotoNav.ipa Payload
+
+      - name: Upload MotoNav.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotoNav-ipa
+          path: ios-app/MotoNav.ipa
