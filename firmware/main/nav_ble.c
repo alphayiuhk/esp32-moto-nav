@@ -519,7 +519,7 @@ void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t 
                 float diff = target - s_state.fused_heading_deg;
                 while (diff > 180.0f) diff -= 360.0f;
                 while (diff < -180.0f) diff += 360.0f;
-                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + diff * 0.06f);
+                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + diff * fminf(0.15f, 1.5f * dt_sec));
             }
         }
         if (s_state.ble_connected && s_batt_notify_en &&

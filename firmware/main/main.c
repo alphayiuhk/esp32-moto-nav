@@ -157,11 +157,13 @@ void app_main(void)
             }
         }
 
-        /* 4. Update IMU & 25Hz sensor/heading fusion */
-        if (now_ms - last_imu_ms >= 40) {
+        /* 4. Update IMU & 50Hz 6-DOF AHRS + heading fusion */
+        if (now_ms - last_imu_ms >= 20) {
             float dt = (float)(now_ms - last_imu_ms) / 1000.0f;
             last_imu_ms = now_ms;
-            if (imu_qmi8658_update(&imu, dt) == ESP_OK && imu.is_moving) {
+            nav_state_get_snapshot(&snap);
+            float gps_spd = (snap.ble_connected && !snap.demo_mode) ? (float)snap.speed_kmh : 0.0f;
+            if (imu_qmi8658_update(&imu, dt, gps_spd) == ESP_OK && imu.is_moving) {
                 last_activity_ms = now_ms;
                 if (s_auto_dimmed) {
                     s_auto_dimmed = false;
@@ -209,11 +211,11 @@ void app_main(void)
         /* 9. Periodic ASCII telemetry log every 5s */
         if (now_ms - last_log_ms >= 5000) {
             last_log_ms = now_ms;
-            ESP_LOGI(TAG, "bat=%u%% (%umV chg=%d vbus=%d) lean=%.1f ble=%d",
+            ESP_LOGI(TAG, "bat=%u%% (%umV chg=%d vbus=%d) lean=%.1f pitch=%.1f yaw=%.1f ble=%d",
                      pmu.percent, pmu.bat_mv, pmu.is_charging, pmu.vbus_good,
-                     imu.lean_deg, snap.ble_connected);
+                     imu.lean_deg, imu.pitch_deg, imu.yaw_rate_dps, snap.ble_connected);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

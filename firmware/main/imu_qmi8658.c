@@ -14,26 +14,90 @@
 #define QMI8658_REG_AX_L     0x35
 
 #define NVS_NS_MOTONAV       "motonav"
-#define NVS_KEY_LEAN_ZERO    "lean_zero"
+#define NVS_KEY_G0X          "g0x"
+#define NVS_KEY_G0Y          "g0y"
+#define NVS_KEY_G0Z          "g0z"
 #define NVS_KEY_MAX_L        "max_l"
 #define NVS_KEY_MAX_R        "max_r"
+
+#define DEG2RAD              ((float)M_PI / 180.0f)
+#define RAD2DEG              (180.0f / (float)M_PI)
 
 static const char *TAG = "imu_qmi8658";
 static i2c_master_dev_handle_t s_dev = NULL;
 static bool s_ready = false;
-static bool s_lean_init = false;
-static float s_raw_lean_deg = 0.0f;
-static float s_zero_offset_deg = 0.0f;
+
+/* 6-DOF Mahony Quaternion AHRS state (Body -> World) */
+static float s_q[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+static bool s_ahrs_init = false;
+static float s_err_int[3] = {0.0f, 0.0f, 0.0f};
+static float s_gyro_bias[3] = {0.0f, 0.0f, 0.0f};
+static float s_est_g[3] = {0.0f, 1.0f, 0.0f};
+
+/* Zeroed 3D bike reference frame in Body coordinates: u0 (up), l0 (right-lean), f0 (forward) */
+static float s_zero_g[3] = {0.0f, 1.0f, 0.0f};
+static float s_u0[3] = {0.0f, 1.0f, 0.0f};
+static float s_l0[3] = {1.0f, 0.0f, 0.0f};
+static float s_f0[3] = {0.0f, 0.0f, 1.0f};
+
 static float s_lean_deg = 0.0f;
+static float s_pitch_deg = 0.0f;
 static float s_max_left = 0.0f;
 static float s_max_right = 0.0f;
 static float s_saved_max_l = 0.0f;
 static float s_saved_max_r = 0.0f;
 static uint32_t s_last_nvs_save_ms = 0;
 
-static float s_g_lp[3] = {0.0f, 1.0f, 0.0f};
-static float s_gyro_bias[3] = {0.0f, 0.0f, 0.0f};
-static bool s_g_init = false;
+static bool normalize3(float v[3])
+{
+    float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (n < 1e-6f) {
+        return false;
+    }
+    v[0] /= n;
+    v[1] /= n;
+    v[2] /= n;
+    return true;
+}
+
+static void rebuild_zero_basis(void)
+{
+    if (!normalize3(s_zero_g)) {
+        s_zero_g[0] = 0.0f;
+        s_zero_g[1] = 1.0f;
+        s_zero_g[2] = 0.0f;
+    }
+    s_u0[0] = s_zero_g[0];
+    s_u0[1] = s_zero_g[1];
+    s_u0[2] = s_zero_g[2];
+
+    /* Project sensor +X onto plane orthogonal to s_u0 so right-tilt preserves positive lean sign */
+    float lx = 1.0f - s_u0[0] * s_u0[0];
+    float ly = -s_u0[0] * s_u0[1];
+    float lz = -s_u0[0] * s_u0[2];
+    float ln = sqrtf(lx * lx + ly * ly + lz * lz);
+    if (ln < 0.1f) {
+        lx = -s_u0[1] * s_u0[0];
+        ly = 1.0f - s_u0[1] * s_u0[1];
+        lz = -s_u0[1] * s_u0[2];
+        ln = sqrtf(lx * lx + ly * ly + lz * lz);
+    }
+    if (ln > 1e-6f) {
+        s_l0[0] = lx / ln;
+        s_l0[1] = ly / ln;
+        s_l0[2] = lz / ln;
+    } else {
+        s_l0[0] = 1.0f;
+        s_l0[1] = 0.0f;
+        s_l0[2] = 0.0f;
+    }
+
+    /* f0 = u0 x l0 */
+    s_f0[0] = s_u0[1] * s_l0[2] - s_u0[2] * s_l0[1];
+    s_f0[1] = s_u0[2] * s_l0[0] - s_u0[0] * s_l0[2];
+    s_f0[2] = s_u0[0] * s_l0[1] - s_u0[1] * s_l0[0];
+    normalize3(s_f0);
+}
 
 static void nvs_load_state(void)
 {
@@ -41,10 +105,21 @@ static void nvs_load_state(void)
     if (nvs_open(NVS_NS_MOTONAV, NVS_READONLY, &h) != ESP_OK) {
         return;
     }
-    int32_t val = 0;
-    if (nvs_get_i32(h, NVS_KEY_LEAN_ZERO, &val) == ESP_OK) {
-        s_zero_offset_deg = (float)val / 10.0f;
+    int32_t gx_i = 0, gy_i = 0, gz_i = 0;
+    if (nvs_get_i32(h, NVS_KEY_G0X, &gx_i) == ESP_OK &&
+        nvs_get_i32(h, NVS_KEY_G0Y, &gy_i) == ESP_OK &&
+        nvs_get_i32(h, NVS_KEY_G0Z, &gz_i) == ESP_OK) {
+        float g0x = (float)gx_i / 10000.0f;
+        float g0y = (float)gy_i / 10000.0f;
+        float g0z = (float)gz_i / 10000.0f;
+        float norm = sqrtf(g0x * g0x + g0y * g0y + g0z * g0z);
+        if (norm >= 0.8f && norm <= 1.2f) {
+            s_zero_g[0] = g0x / norm;
+            s_zero_g[1] = g0y / norm;
+            s_zero_g[2] = g0z / norm;
+        }
     }
+    int32_t val = 0;
     if (nvs_get_i32(h, NVS_KEY_MAX_L, &val) == ESP_OK && val >= 0 && val <= 600) {
         s_max_left = (float)val / 10.0f;
     }
@@ -76,7 +151,9 @@ static void nvs_save_zero(void)
     if (nvs_open(NVS_NS_MOTONAV, NVS_READWRITE, &h) != ESP_OK) {
         return;
     }
-    nvs_set_i32(h, NVS_KEY_LEAN_ZERO, (int32_t)lroundf(s_zero_offset_deg * 10.0f));
+    nvs_set_i32(h, NVS_KEY_G0X, (int32_t)lroundf(s_zero_g[0] * 10000.0f));
+    nvs_set_i32(h, NVS_KEY_G0Y, (int32_t)lroundf(s_zero_g[1] * 10000.0f));
+    nvs_set_i32(h, NVS_KEY_G0Z, (int32_t)lroundf(s_zero_g[2] * 10000.0f));
     nvs_commit(h);
     nvs_close(h);
 }
@@ -143,27 +220,28 @@ esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus)
     write_reg(QMI8658_REG_CTRL7, 0x03);
 
     s_ready = true;
-    s_lean_init = false;
-    s_raw_lean_deg = 0.0f;
-    s_zero_offset_deg = 0.0f;
+    s_ahrs_init = false;
+    s_q[0] = 1.0f; s_q[1] = 0.0f; s_q[2] = 0.0f; s_q[3] = 0.0f;
+    s_err_int[0] = 0.0f; s_err_int[1] = 0.0f; s_err_int[2] = 0.0f;
+    s_gyro_bias[0] = 0.0f; s_gyro_bias[1] = 0.0f; s_gyro_bias[2] = 0.0f;
+    s_zero_g[0] = 0.0f; s_zero_g[1] = 1.0f; s_zero_g[2] = 0.0f;
+    s_est_g[0] = 0.0f; s_est_g[1] = 1.0f; s_est_g[2] = 0.0f;
     s_lean_deg = 0.0f;
+    s_pitch_deg = 0.0f;
     s_max_left = 0.0f;
     s_max_right = 0.0f;
     s_saved_max_l = 0.0f;
     s_saved_max_r = 0.0f;
     s_last_nvs_save_ms = 0;
-    s_g_init = false;
-    s_gyro_bias[0] = 0.0f;
-    s_gyro_bias[1] = 0.0f;
-    s_gyro_bias[2] = 0.0f;
 
     nvs_load_state();
-    ESP_LOGI(TAG, "QMI8658 ready at 0x%02X (zero=%.1f maxL=%.1f maxR=%.1f)",
-             found_addr, s_zero_offset_deg, s_max_left, s_max_right);
+    rebuild_zero_basis();
+    ESP_LOGI(TAG, "QMI8658 6-DOF AHRS ready at 0x%02X (zero=[%.2f,%.2f,%.2f] maxL=%.1f maxR=%.1f)",
+             found_addr, s_zero_g[0], s_zero_g[1], s_zero_g[2], s_max_left, s_max_right);
     return ESP_OK;
 }
 
-esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec)
+esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed_kmh)
 {
     if (!out) {
         return ESP_ERR_INVALID_ARG;
@@ -193,23 +271,140 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec)
     float gy = (float)gy_r / 64.0f;
     float gz = (float)gz_r / 64.0f;
 
-    /* Roll angle across vertical display mount + calibrated zero offset */
-    float acc_angle = atan2f(ax, sqrtf(ay * ay + az * az)) * (180.0f / (float)M_PI);
     if (dt_sec <= 0.0f || dt_sec > 0.25f) {
-        dt_sec = 0.04f;
+        dt_sec = 0.02f;
     }
-    if (!s_lean_init) {
-        s_raw_lean_deg = acc_angle;
-        s_lean_init = true;
-    } else {
-        s_raw_lean_deg = 0.96f * (s_raw_lean_deg + gy * dt_sec) + 0.04f * acc_angle;
-    }
-    if (s_raw_lean_deg > 75.0f) s_raw_lean_deg = 75.0f;
-    if (s_raw_lean_deg < -75.0f) s_raw_lean_deg = -75.0f;
 
-    s_lean_deg = s_raw_lean_deg - s_zero_offset_deg;
+    float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
+    float gyro_mag = fabsf(gx) + fabsf(gy) + fabsf(gz);
+    bool moving = (gyro_mag > 6.5f) || (fabsf(acc_mag - 1.0f) > 0.08f);
+
+    /* Slowly adapt 3-axis gyro zero-bias while stationary */
+    if (gyro_mag < 3.5f && fabsf(acc_mag - 1.0f) < 0.06f) {
+        s_gyro_bias[0] = 0.985f * s_gyro_bias[0] + 0.015f * gx;
+        s_gyro_bias[1] = 0.985f * s_gyro_bias[1] + 0.015f * gy;
+        s_gyro_bias[2] = 0.985f * s_gyro_bias[2] + 0.015f * gz;
+    }
+
+    /* Instant quaternion initialization from first valid gravity sample */
+    if (!s_ahrs_init && acc_mag > 0.25f) {
+        float anx = ax / acc_mag;
+        float any = ay / acc_mag;
+        float anz = az / acc_mag;
+        if (anz > -0.9999f) {
+            s_q[0] = 1.0f + anz;
+            s_q[1] = any;
+            s_q[2] = -anx;
+            s_q[3] = 0.0f;
+            float qn = sqrtf(s_q[0] * s_q[0] + s_q[1] * s_q[1] +
+                             s_q[2] * s_q[2] + s_q[3] * s_q[3]);
+            if (qn > 1e-6f) {
+                s_q[0] /= qn; s_q[1] /= qn; s_q[2] /= qn; s_q[3] /= qn;
+            }
+        } else {
+            s_q[0] = 0.0f; s_q[1] = 1.0f; s_q[2] = 0.0f; s_q[3] = 0.0f;
+        }
+        s_ahrs_init = true;
+    }
+
+    float wx_dps = gx - s_gyro_bias[0];
+    float wy_dps = gy - s_gyro_bias[1];
+    float wz_dps = gz - s_gyro_bias[2];
+
+    /* Current estimated world-up vector in Body frame from quaternion */
+    float vx = 2.0f * (s_q[1] * s_q[3] - s_q[0] * s_q[2]);
+    float vy = 2.0f * (s_q[0] * s_q[1] + s_q[2] * s_q[3]);
+    float vz = s_q[0] * s_q[0] - s_q[1] * s_q[1] - s_q[2] * s_q[2] + s_q[3] * s_q[3];
+
+    /* World-vertical projected yaw rate (+CW turn) */
+    float yaw_rate_raw = -(wx_dps * vx + wy_dps * vy + wz_dps * vz);
+    float yaw_rate = (fabsf(yaw_rate_raw) < 0.6f) ? 0.0f : yaw_rate_raw;
+
+    /* Adaptive Mahony gain scheduling for cornering centrifugal G compensation */
+    float g_dev = fabsf(acc_mag - 1.0f);
+    float abs_yaw = fabsf(yaw_rate_raw);
+    float v_mps = (gps_speed_kmh > 3.0f) ? (gps_speed_kmh / 3.6f) : 0.0f;
+    float centripetal_g = (v_mps * (abs_yaw * DEG2RAD)) / 9.80665f;
+
+    float kp = 1.2f;
+    float ki = 0.05f;
+    if (acc_mag < 0.25f || g_dev > 0.16f || abs_yaw > 10.0f || centripetal_g > 0.12f) {
+        kp = 0.0f;
+        ki = 0.0f;
+    } else if (g_dev > 0.07f || abs_yaw > 4.0f || centripetal_g > 0.05f) {
+        kp = 0.15f;
+        ki = 0.0f;
+    }
+
+    float wx = wx_dps * DEG2RAD;
+    float wy = wy_dps * DEG2RAD;
+    float wz = wz_dps * DEG2RAD;
+
+    if (kp > 0.0f && acc_mag > 0.25f) {
+        float anx = ax / acc_mag;
+        float any = ay / acc_mag;
+        float anz = az / acc_mag;
+        float ex = any * vz - anz * vy;
+        float ey = anz * vx - anx * vz;
+        float ez = anx * vy - any * vx;
+
+        if (ki > 0.0f) {
+            float err[3] = {ex, ey, ez};
+            for (int i = 0; i < 3; i++) {
+                s_err_int[i] += ki * err[i] * dt_sec;
+                if (s_err_int[i] > 0.15f) s_err_int[i] = 0.15f;
+                if (s_err_int[i] < -0.15f) s_err_int[i] = -0.15f;
+            }
+        }
+        wx += kp * ex;
+        wy += kp * ey;
+        wz += kp * ez;
+    }
+    wx += s_err_int[0];
+    wy += s_err_int[1];
+    wz += s_err_int[2];
+
+    /* Quaternion integration & normalization */
+    float half_dt = 0.5f * dt_sec;
+    float q0 = s_q[0], q1 = s_q[1], q2 = s_q[2], q3 = s_q[3];
+    float dq0 = (-q1 * wx - q2 * wy - q3 * wz) * half_dt;
+    float dq1 = ( q0 * wx + q2 * wz - q3 * wy) * half_dt;
+    float dq2 = ( q0 * wy - q1 * wz + q3 * wx) * half_dt;
+    float dq3 = ( q0 * wz + q1 * wy - q2 * wx) * half_dt;
+
+    s_q[0] = q0 + dq0;
+    s_q[1] = q1 + dq1;
+    s_q[2] = q2 + dq2;
+    s_q[3] = q3 + dq3;
+    float q_norm = sqrtf(s_q[0] * s_q[0] + s_q[1] * s_q[1] +
+                         s_q[2] * s_q[2] + s_q[3] * s_q[3]);
+    if (q_norm > 1e-6f) {
+        s_q[0] /= q_norm;
+        s_q[1] /= q_norm;
+        s_q[2] /= q_norm;
+        s_q[3] /= q_norm;
+    } else {
+        s_q[0] = 1.0f; s_q[1] = 0.0f; s_q[2] = 0.0f; s_q[3] = 0.0f;
+    }
+
+    /* Updated world-up vector in Body frame */
+    vx = 2.0f * (s_q[1] * s_q[3] - s_q[0] * s_q[2]);
+    vy = 2.0f * (s_q[0] * s_q[1] + s_q[2] * s_q[3]);
+    vz = s_q[0] * s_q[0] - s_q[1] * s_q[1] - s_q[2] * s_q[2] + s_q[3] * s_q[3];
+    s_est_g[0] = vx;
+    s_est_g[1] = vy;
+    s_est_g[2] = vz;
+
+    /* Project onto zeroed 3D bike frame (u0, l0, f0) */
+    float v_lat = vx * s_l0[0] + vy * s_l0[1] + vz * s_l0[2];
+    float v_up  = vx * s_u0[0] + vy * s_u0[1] + vz * s_u0[2];
+    float v_fwd = vx * s_f0[0] + vy * s_f0[1] + vz * s_f0[2];
+
+    s_lean_deg = atan2f(v_lat, sqrtf(v_up * v_up + v_fwd * v_fwd)) * RAD2DEG;
     if (s_lean_deg > 60.0f) s_lean_deg = 60.0f;
     if (s_lean_deg < -60.0f) s_lean_deg = -60.0f;
+
+    s_pitch_deg = atan2f(v_fwd, sqrtf(v_up * v_up + v_lat * v_lat)) * RAD2DEG;
 
     if (s_lean_deg < 0.0f && (-s_lean_deg) > s_max_left) {
         s_max_left = -s_lean_deg;
@@ -225,47 +420,9 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec)
         nvs_save_max();
     }
 
-    float gyro_mag = fabsf(gx) + fabsf(gy) + fabsf(gz);
-    float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
-    bool moving = (gyro_mag > 6.5f) || (fabsf(acc_mag - 1.0f) > 0.08f);
-
-    /* Slowly adapt gyro zero-bias while stationary */
-    if (gyro_mag < 3.5f && fabsf(acc_mag - 1.0f) < 0.06f) {
-        s_gyro_bias[0] = 0.98f * s_gyro_bias[0] + 0.02f * gx;
-        s_gyro_bias[1] = 0.98f * s_gyro_bias[1] + 0.02f * gy;
-        s_gyro_bias[2] = 0.98f * s_gyro_bias[2] + 0.02f * gz;
-    }
-
-    /* Low-pass gravity vector (resistant to centrifugal G during cornering) */
-    if (!s_g_init) {
-        s_g_lp[0] = ax;
-        s_g_lp[1] = ay;
-        s_g_lp[2] = az;
-        s_g_init = true;
-    } else {
-        float alpha = (fabsf(acc_mag - 1.0f) < 0.15f) ? 0.08f : 0.015f;
-        s_g_lp[0] += alpha * (ax - s_g_lp[0]);
-        s_g_lp[1] += alpha * (ay - s_g_lp[1]);
-        s_g_lp[2] += alpha * (az - s_g_lp[2]);
-    }
-
-    float g_norm = sqrtf(s_g_lp[0] * s_g_lp[0] + s_g_lp[1] * s_g_lp[1] + s_g_lp[2] * s_g_lp[2]);
-    float yaw_rate = 0.0f;
-    if (g_norm > 0.25f) {
-        float ghx = s_g_lp[0] / g_norm;
-        float ghy = s_g_lp[1] / g_norm;
-        float ghz = s_g_lp[2] / g_norm;
-        /* Positive yaw_rate = clockwise turn (+compass heading) */
-        yaw_rate = -((gx - s_gyro_bias[0]) * ghx +
-                     (gy - s_gyro_bias[1]) * ghy +
-                     (gz - s_gyro_bias[2]) * ghz);
-        if (fabsf(yaw_rate) < 0.6f) {
-            yaw_rate = 0.0f;
-        }
-    }
-
     out->ok = true;
     out->lean_deg = s_lean_deg;
+    out->pitch_deg = s_pitch_deg;
     out->max_left_deg = s_max_left;
     out->max_right_deg = s_max_right;
     out->yaw_rate_dps = yaw_rate;
@@ -283,8 +440,13 @@ void imu_qmi8658_reset_max(void)
 
 void imu_qmi8658_zero_lean(void)
 {
-    s_zero_offset_deg = s_raw_lean_deg;
+    s_zero_g[0] = s_est_g[0];
+    s_zero_g[1] = s_est_g[1];
+    s_zero_g[2] = s_est_g[2];
+    rebuild_zero_basis();
     s_lean_deg = 0.0f;
+    s_pitch_deg = 0.0f;
     nvs_save_zero();
-    ESP_LOGI(TAG, "IMU lean zeroed at offset=%.1f deg (NVS)", s_zero_offset_deg);
+    ESP_LOGI(TAG, "IMU 3D zeroed: g0=[%.3f,%.3f,%.3f] (NVS)",
+             s_zero_g[0], s_zero_g[1], s_zero_g[2]);
 }

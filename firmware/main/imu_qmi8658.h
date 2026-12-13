@@ -12,6 +12,7 @@ extern "C" {
 typedef struct {
     bool ok;
     float lean_deg;      /* negative = left lean, positive = right lean */
+    float pitch_deg;     /* forward/backward pitch tilt relative to zeroed bike frame */
     float max_left_deg;  /* positive magnitude */
     float max_right_deg; /* positive magnitude */
     float yaw_rate_dps;  /* world-vertical projected CW turn rate (deg/s) */
@@ -19,7 +20,7 @@ typedef struct {
 } imu_telemetry_t;
 
 esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus);
-esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec);
+esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed_kmh);
 void imu_qmi8658_reset_max(void);
 void imu_qmi8658_zero_lean(void);
 
