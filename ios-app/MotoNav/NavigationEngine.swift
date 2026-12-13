@@ -2,6 +2,25 @@ import Foundation
 import CoreLocation
 import Combine
 
+enum NavFlowMode: Equatable {
+    case idle
+    case search
+    case preview
+    case navigating
+}
+
+struct PlaceResult: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    let address: String
+    let latitude: Double
+    let longitude: Double
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
 struct NavStepModel {
     let instruction: String
     let roadName: String
@@ -13,24 +32,46 @@ struct NavStepModel {
 }
 
 final class NavigationEngine: NSObject, ObservableObject {
+    @Published var flowMode: NavFlowMode = .idle
     @Published var isNavigating = false
+    @Published var isLoading = false
+
+    @Published var userLocation: CLLocationCoordinate2D?
+    @Published var currentCourseDeg: Double = -1
     @Published var currentSpeedKmh = 0
-    @Published var nextRoadName = "Ready"
+
+    @Published var selectedPlace: PlaceResult?
+    @Published var searchResults: [PlaceResult] = []
+    @Published var recentPlaces: [PlaceResult] = []
+
+    @Published var routeCoords: [CLLocationCoordinate2D] = []
+    @Published var previewEtaMin = 0
+    @Published var previewDistanceKm: Double = 0
+
+    @Published var nextRoadName = "準備出發"
     @Published var distanceToTurnM = 0
     @Published var currentTurnIcon: UInt8 = 0
     @Published var currentLanes: [UInt8] = []
     @Published var errorMessage: String?
 
+    @Published var recenterTrigger = 0
+    @Published var fitRouteTrigger = 0
+
     private let locationMgr = CLLocationManager()
-    private var ble: BLEManager?
+    private weak var ble: BLEManager?
     private var steps: [NavStepModel] = []
-    private var routeCoords: [CLLocationCoordinate2D] = []
     private var currentStepIdx = 0
     private var lastGeomSentAt = Date.distantPast
+    private var lastRerouteAt = Date.distantPast
     private var lastRoadSent = ""
+    private var activeMapboxToken = ""
+    private var activeAvoidTolls = false
+
+    private static let recentKey = "motonav_recent_places_v2"
 
     override init() {
         super.init()
+        loadRecentPlaces()
         locationMgr.delegate = self
         locationMgr.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationMgr.distanceFilter = 3
@@ -47,45 +88,185 @@ final class NavigationEngine: NSObject, ObservableObject {
         locationMgr.startUpdatingLocation()
     }
 
-    func startNavigation(to destination: CLLocationCoordinate2D, mapboxToken: String) {
-        let token = mapboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else {
-            errorMessage = "Please enter your Mapbox Public Token first."
-            return
-        }
-        guard let origin = locationMgr.location?.coordinate else {
-            errorMessage = "Waiting for GPS lock..."
-            locationMgr.requestLocation()
+    func recenterCamera() {
+        recenterTrigger += 1
+    }
+
+    // MARK: - Submit-Only Google Places Text Search (zh-HK, Zero Autocomplete)
+
+    func searchPlaces(query: String, googleApiKey: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = googleApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard !key.isEmpty else {
+            errorMessage = "請先喺設定輸入 Google Maps API 金鑰。"
             return
         }
 
+        guard let url = URL(string: "https://places.googleapis.com/v1/places:searchText") else { return }
+
+        var body: [String: Any] = [
+            "textQuery": trimmed,
+            "languageCode": "zh-HK",
+            "regionCode": "HK",
+            "maxResultCount": 8
+        ]
+        if let u = userLocation ?? locationMgr.location?.coordinate {
+            body["locationBias"] = [
+                "circle": [
+                    "center": ["latitude": u.latitude, "longitude": u.longitude],
+                    "radius": 20000.0
+                ]
+            ]
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        // Strict Pro SKU FieldMask (avoid Enterprise tier triggers)
+        req.setValue("places.displayName,places.formattedAddress,places.location", forHTTPHeaderField: "X-Goog-FieldMask")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        isLoading = true
         errorMessage = nil
-        let urlStr = "https://api.mapbox.com/directions/v5/mapbox/driving/\(origin.longitude),\(origin.latitude);\(destination.longitude),\(destination.latitude)?steps=true&geometries=geojson&overview=full&banner_instructions=true&access_token=\(token)"
-        guard let url = URL(string: urlStr) else { return }
 
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, err in
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.isLoading = false
                 if let err {
-                    self.errorMessage = err.localizedDescription
+                    self.errorMessage = "搜尋失敗：\(err.localizedDescription)"
                     return
                 }
                 guard let data else { return }
-                self.parseMapboxDirections(data: data)
+                self.parseGooglePlaces(data: data, statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 200)
             }
         }.resume()
     }
 
+    private func parseGooglePlaces(data: Data, statusCode: Int) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            errorMessage = "Google Places 回應格式錯誤 (HTTP \(statusCode))"
+            return
+        }
+        if let errObj = json["error"] as? [String: Any],
+           let msg = errObj["message"] as? String {
+            errorMessage = "Google Places 錯誤：\(msg)"
+            return
+        }
+        let rawPlaces = json["places"] as? [[String: Any]] ?? []
+        let parsed: [PlaceResult] = rawPlaces.compactMap { item in
+            guard let loc = item["location"] as? [String: Any],
+                  let lat = loc["latitude"] as? Double,
+                  let lng = loc["longitude"] as? Double else {
+                return nil
+            }
+            let disp = item["displayName"] as? [String: Any]
+            let name = (disp?["text"] as? String) ?? "未知地點"
+            let addr = (item["formattedAddress"] as? String) ?? "香港"
+            return PlaceResult(
+                id: "\(name)_\(lat)_\(lng)",
+                name: name,
+                address: addr,
+                latitude: lat,
+                longitude: lng
+            )
+        }
+        self.searchResults = parsed
+        if parsed.isEmpty {
+            errorMessage = "搵唔到符合地點，請試吓其他關鍵字。"
+        }
+    }
+
+    // MARK: - Mapbox Directions Preview & Authentic Lane Guidance
+
+    func previewRoute(to place: PlaceResult, mapboxToken: String, avoidTolls: Bool) {
+        let token = mapboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            errorMessage = "請先喺設定輸入 Mapbox Token。"
+            return
+        }
+        guard let origin = userLocation ?? locationMgr.location?.coordinate else {
+            errorMessage = "等候 GPS 定位中，請稍候再試..."
+            locationMgr.requestLocation()
+            return
+        }
+
+        selectedPlace = place
+        activeMapboxToken = token
+        activeAvoidTolls = avoidTolls
+        saveRecentPlace(place)
+        requestMapboxRoute(origin: origin, destination: place.coordinate, token: token, avoidTolls: avoidTolls, startImmediately: false)
+    }
+
+    func updateAvoidTolls(_ avoidTolls: Bool, mapboxToken: String) {
+        activeAvoidTolls = avoidTolls
+        guard let place = selectedPlace else { return }
+        let token = mapboxToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, let origin = userLocation ?? locationMgr.location?.coordinate else { return }
+        requestMapboxRoute(origin: origin, destination: place.coordinate, token: token, avoidTolls: avoidTolls, startImmediately: (flowMode == .navigating))
+    }
+
+    func beginNavigation() {
+        guard !steps.isEmpty else { return }
+        currentStepIdx = min(1, max(0, steps.count - 1))
+        isNavigating = true
+        flowMode = .navigating
+        recenterTrigger += 1
+        updateForLocation(locationMgr.location)
+    }
+
+    func cancelPreview() {
+        isNavigating = false
+        flowMode = .idle
+        routeCoords = []
+        steps = []
+        selectedPlace = nil
+        currentLanes = []
+        errorMessage = nil
+    }
+
     func stopNavigation() {
         isNavigating = false
+        flowMode = .idle
         steps = []
         routeCoords = []
+        selectedPlace = nil
         currentLanes = []
-        nextRoadName = "Stopped"
+        nextRoadName = "已結束"
         pushRealtimePacket(location: locationMgr.location)
     }
 
-    private func parseMapboxDirections(data: Data) {
+    private func requestMapboxRoute(
+        origin: CLLocationCoordinate2D,
+        destination: CLLocationCoordinate2D,
+        token: String,
+        avoidTolls: Bool,
+        startImmediately: Bool
+    ) {
+        let exclude = avoidTolls ? "&exclude=toll" : ""
+        let urlStr = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic/\(origin.longitude),\(origin.latitude);\(destination.longitude),\(destination.latitude)?steps=true&geometries=geojson&overview=full&language=zh-Hant\(exclude)&access_token=\(token)"
+        guard let url = URL(string: urlStr) else { return }
+
+        isLoading = true
+        errorMessage = nil
+
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isLoading = false
+                if let err {
+                    self.errorMessage = "算路失敗：\(err.localizedDescription)"
+                    return
+                }
+                guard let data else { return }
+                self.parseMapboxDirections(data: data, startImmediately: startImmediately)
+            }
+        }.resume()
+    }
+
+    private func parseMapboxDirections(data: Data, startImmediately: Bool) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let routes = json["routes"] as? [[String: Any]],
               let route = routes.first,
@@ -94,9 +275,14 @@ final class NavigationEngine: NSObject, ObservableObject {
               let legs = route["legs"] as? [[String: Any]],
               let leg = legs.first,
               let rawSteps = leg["steps"] as? [[String: Any]] else {
-            errorMessage = "Failed to parse Mapbox route response."
+            errorMessage = "無法解析 Mapbox 路線資料。"
             return
         }
+
+        let durationSec = route["duration"] as? Double ?? 0
+        let distMeters = route["distance"] as? Double ?? 0
+        previewEtaMin = max(1, Int(ceil(durationSec / 60.0)))
+        previewDistanceKm = distMeters / 1000.0
 
         routeCoords = coordsRaw.compactMap { pair in
             guard pair.count >= 2 else { return nil }
@@ -109,7 +295,7 @@ final class NavigationEngine: NSObject, ObservableObject {
             let mType = maneuver["type"] as? String ?? "turn"
             let mMod = maneuver["modifier"] as? String ?? "straight"
             let inst = maneuver["instruction"] as? String ?? ""
-            let name = (step["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Road"
+            let name = (step["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "前方路段"
             let dist = step["distance"] as? Double ?? 0
 
             var encodedLanes: [UInt8] = []
@@ -144,23 +330,51 @@ final class NavigationEngine: NSObject, ObservableObject {
         }
 
         currentStepIdx = min(1, max(0, steps.count - 1))
-        isNavigating = !steps.isEmpty
-        if isNavigating {
+        if startImmediately {
+            isNavigating = !steps.isEmpty
+            flowMode = isNavigating ? .navigating : .idle
             updateForLocation(locationMgr.location)
+        } else if !steps.isEmpty {
+            isNavigating = false
+            flowMode = .preview
+            fitRouteTrigger += 1
         }
     }
 
+    // MARK: - Live Tracking, Rerouting & North-Up BLE Streaming
+
     private func updateForLocation(_ location: CLLocation?) {
         guard let loc = location else { return }
-        let spd = max(0, Int((loc.speed >= 0 ? loc.speed : 0) * 3.6))
-        currentSpeedKmh = spd
+        userLocation = loc.coordinate
+        currentCourseDeg = loc.course >= 0 ? loc.course : -1
+        currentSpeedKmh = max(0, Int((loc.speed >= 0 ? loc.speed : 0) * 3.6))
 
         if isNavigating, !steps.isEmpty {
+            // Check off-route > 45m with 15s cooldown
+            if !routeCoords.isEmpty,
+               Date().timeIntervalSince(lastRerouteAt) >= 15.0,
+               let place = selectedPlace,
+               !activeMapboxToken.isEmpty {
+                let minD = routeCoords.reduce(Double.greatestFiniteMagnitude) { best, coord in
+                    min(best, loc.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude)))
+                }
+                if minD > 45.0 {
+                    lastRerouteAt = Date()
+                    requestMapboxRoute(
+                        origin: loc.coordinate,
+                        destination: place.coordinate,
+                        token: activeMapboxToken,
+                        avoidTolls: activeAvoidTolls,
+                        startImmediately: true
+                    )
+                    return
+                }
+            }
+
             if currentStepIdx < steps.count - 1 {
                 let target = CLLocation(latitude: steps[currentStepIdx].maneuverCoord.latitude,
                                         longitude: steps[currentStepIdx].maneuverCoord.longitude)
-                let dist = loc.distance(from: target)
-                if dist < 22 {
+                if loc.distance(from: target) < 22 {
                     currentStepIdx += 1
                 }
             }
@@ -185,15 +399,17 @@ final class NavigationEngine: NSObject, ObservableObject {
         let hour = UInt8(cal.component(.hour, from: now))
         let minute = UInt8(cal.component(.minute, from: now))
 
-        let course = (location?.course ?? -1) >= 0 ? location!.course : 0
+        let headingInt: Int16 = (location?.course ?? -1) >= 0 ? Int16(location!.course) : -1
+        let etaVal = UInt16(max(1, previewEtaMin))
+
         ble.sendRealtime(
             navActive: isNavigating,
             camAlert: false,
             turnIcon: currentTurnIcon,
             speedKmh: UInt8(min(255, currentSpeedKmh)),
             distMeters: UInt16(min(65535, distanceToTurnM)),
-            etaMinutes: UInt16(steps.count * 2),
-            headingDeg: Int16(course),
+            etaMinutes: isNavigating ? etaVal : 0,
+            headingDeg: headingInt,
             camLimitKmh: 0,
             camDistM: 0,
             lanes: currentLanes,
@@ -208,24 +424,19 @@ final class NavigationEngine: NSObject, ObservableObject {
 
         if let loc = location, now.timeIntervalSince(lastGeomSentAt) >= 1.5 {
             lastGeomSentAt = now
-            let pts = computeHeadingUpPoints(origin: loc.coordinate, headingDeg: course)
-            let branches = (currentStepIdx < steps.count) ? steps[currentStepIdx].branchBearings.map {
-                Int16(((Int($0) - Int(course)) + 540) % 360 - 180)
-            } : []
+            // Send North-Up (east_m, north_m) + True-North branch bearings for ESP32 25Hz IMU rotation
+            let pts = computeNorthUpPoints(origin: loc.coordinate)
+            let branches = (currentStepIdx < steps.count) ? steps[currentStepIdx].branchBearings : []
             ble.sendGeometry(points: pts, branchBearings: branches)
         }
     }
 
-    private func computeHeadingUpPoints(origin: CLLocationCoordinate2D, headingDeg: Double) -> [(Int16, Int16)] {
+    private func computeNorthUpPoints(origin: CLLocationCoordinate2D) -> [(Int16, Int16)] {
         guard !routeCoords.isEmpty else { return [] }
         let latRad = origin.latitude * .pi / 180.0
         let mPerDegLat = 111132.0
         let mPerDegLon = 111320.0 * cos(latRad)
-        let hRad = headingDeg * .pi / 180.0
-        let cosH = cos(hRad)
-        let sinH = sin(hRad)
 
-        // Find closest vertex on route
         var bestIdx = 0
         var bestDist = Double.greatestFiniteMagnitude
         let originLoc = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
@@ -242,16 +453,33 @@ final class NavigationEngine: NSObject, ObservableObject {
         for c in routeCoords[start...].prefix(32) {
             let eastM = (c.longitude - origin.longitude) * mPerDegLon
             let northM = (c.latitude - origin.latitude) * mPerDegLat
-            // Rotate into rider heading-up frame: +X right, +Y ahead
-            let dx = eastM * cosH - northM * sinH
-            let dy = eastM * sinH + northM * cosH
             result.append((
-                Int16(max(-3000, min(3000, Int(dx)))),
-                Int16(max(-3000, min(3000, Int(dy))))
+                Int16(max(-3000, min(3000, Int(eastM)))),
+                Int16(max(-3000, min(3000, Int(northM))))
             ))
         }
         return result
     }
+
+    // MARK: - Recent Places Persistence
+
+    private func loadRecentPlaces() {
+        guard let data = UserDefaults.standard.data(forKey: Self.recentKey),
+              let saved = try? JSONDecoder().decode([PlaceResult].self, from: data) else { return }
+        recentPlaces = saved
+    }
+
+    private func saveRecentPlace(_ place: PlaceResult) {
+        var list = recentPlaces.filter { $0.id != place.id }
+        list.insert(place, at: 0)
+        if list.count > 8 { list = Array(list.prefix(8)) }
+        recentPlaces = list
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: Self.recentKey)
+        }
+    }
+
+    // MARK: - Helpers
 
     static func encodeLane(valid: Bool, indications: [String]) -> UInt8 {
         var mask: UInt8 = valid ? 0x80 : 0x00
@@ -293,6 +521,6 @@ extension NavigationEngine: CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        errorMessage = error.localizedDescription
+        errorMessage = "定位失敗：\(error.localizedDescription)"
     }
 }

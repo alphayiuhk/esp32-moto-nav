@@ -17,6 +17,9 @@ static bool s_ready = false;
 static float s_lean_deg = 0.0f;
 static float s_max_left = 0.0f;
 static float s_max_right = 0.0f;
+static float s_g_lp[3] = {0.0f, 1.0f, 0.0f};
+static float s_gyro_bias[3] = {0.0f, 0.0f, 0.0f};
+static bool s_g_init = false;
 
 static esp_err_t read_bytes(uint8_t reg, uint8_t *buf, size_t len)
 {
@@ -83,6 +86,10 @@ esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus)
     s_lean_deg = 0.0f;
     s_max_left = 0.0f;
     s_max_right = 0.0f;
+    s_g_init = false;
+    s_gyro_bias[0] = 0.0f;
+    s_gyro_bias[1] = 0.0f;
+    s_gyro_bias[2] = 0.0f;
     ESP_LOGI(TAG, "QMI8658 ready at 0x%02X", found_addr);
     return ESP_OK;
 }
@@ -136,10 +143,46 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec)
     float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
     bool moving = (gyro_mag > 6.5f) || (fabsf(acc_mag - 1.0f) > 0.08f);
 
+    /* Slowly adapt gyro zero-bias while stationary */
+    if (gyro_mag < 3.5f && fabsf(acc_mag - 1.0f) < 0.06f) {
+        s_gyro_bias[0] = 0.98f * s_gyro_bias[0] + 0.02f * gx;
+        s_gyro_bias[1] = 0.98f * s_gyro_bias[1] + 0.02f * gy;
+        s_gyro_bias[2] = 0.98f * s_gyro_bias[2] + 0.02f * gz;
+    }
+
+    /* Low-pass gravity vector (resistant to centrifugal G during cornering) */
+    if (!s_g_init) {
+        s_g_lp[0] = ax;
+        s_g_lp[1] = ay;
+        s_g_lp[2] = az;
+        s_g_init = true;
+    } else {
+        float alpha = (fabsf(acc_mag - 1.0f) < 0.15f) ? 0.08f : 0.015f;
+        s_g_lp[0] += alpha * (ax - s_g_lp[0]);
+        s_g_lp[1] += alpha * (ay - s_g_lp[1]);
+        s_g_lp[2] += alpha * (az - s_g_lp[2]);
+    }
+
+    float g_norm = sqrtf(s_g_lp[0] * s_g_lp[0] + s_g_lp[1] * s_g_lp[1] + s_g_lp[2] * s_g_lp[2]);
+    float yaw_rate = 0.0f;
+    if (g_norm > 0.25f) {
+        float ghx = s_g_lp[0] / g_norm;
+        float ghy = s_g_lp[1] / g_norm;
+        float ghz = s_g_lp[2] / g_norm;
+        /* Positive yaw_rate = clockwise turn (+compass heading) */
+        yaw_rate = -((gx - s_gyro_bias[0]) * ghx +
+                     (gy - s_gyro_bias[1]) * ghy +
+                     (gz - s_gyro_bias[2]) * ghz);
+        if (fabsf(yaw_rate) < 0.6f) {
+            yaw_rate = 0.0f;
+        }
+    }
+
     out->ok = true;
     out->lean_deg = s_lean_deg;
     out->max_left_deg = s_max_left;
     out->max_right_deg = s_max_right;
+    out->yaw_rate_dps = yaw_rate;
     out->is_moving = moving;
     return ESP_OK;
 }

@@ -3,6 +3,10 @@ options:
   bundleIdPrefix: com.motonav
   deploymentTarget:
     iOS: "16.0"
+packages:
+  GoogleMaps:
+    url: https://github.com/googlemaps/ios-maps-sdk
+    from: 9.0.0
 targets:
   MotoNav:
     type: application
@@ -11,6 +15,9 @@ targets:
       - path: MotoNav
         excludes:
           - Info.plist
+    dependencies:
+      - package: GoogleMaps
+        product: GoogleMaps
     settings:
       base:
         INFOPLIST_FILE: MotoNav/Info.plist

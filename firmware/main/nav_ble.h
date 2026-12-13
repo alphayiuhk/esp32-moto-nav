@@ -20,9 +20,9 @@ esp_err_t nav_ble_init(void);
 void nav_state_get_snapshot(nav_state_t *out);
 
 /**
- * @brief Update PMU and IMU fields inside shared navigation state and notify iPhone if subscribed.
+ * @brief Update PMU, IMU, and 25Hz heading fusion inside shared navigation state and notify iPhone if subscribed.
  */
-void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t *imu);
+void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t *imu, float dt_sec);
 
 /**
  * @brief Advance built-in HK motorcycle demo sequence when iPhone is not connected.

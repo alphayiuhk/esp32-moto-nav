@@ -10,7 +10,7 @@ final class BLEManager: NSObject, ObservableObject {
     static let batteryChrUUID  = CBUUID(string: "A0B1C2D3-E4F5-4A5B-8C9D-0E1F2A3B4C61")
 
     @Published var isConnected = false
-    @Published var statusText = "Scanning for MotoNav-S3..."
+    @Published var statusText = "搜尋 MotoNav-S3 中..."
     @Published var espBatteryPercent: Int? = nil
     @Published var espBatteryCharging = false
     @Published var espBatteryMv: Int = 0
@@ -30,7 +30,7 @@ final class BLEManager: NSObject, ObservableObject {
 
     func reconnect() {
         guard central.state == .poweredOn else { return }
-        statusText = "Scanning for MotoNav-S3..."
+        statusText = "搜尋 MotoNav-S3 中..."
         central.scanForPeripherals(withServices: [Self.serviceUUID], options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
@@ -102,7 +102,7 @@ final class BLEManager: NSObject, ObservableObject {
 
     func sendRoadName(_ name: String) {
         guard let p = peripheral, let chr = textChr, isConnected else { return }
-        let clipped = String(name.prefix(60))
+        let clipped = String(name.prefix(28))
         if let utf8 = clipped.data(using: .utf8) {
             p.writeValue(utf8, for: chr, type: .withoutResponse)
         }
@@ -120,7 +120,7 @@ extension BLEManager: CBCentralManagerDelegate {
             reconnect()
         } else {
             isConnected = false
-            statusText = "Bluetooth unavailable"
+            statusText = "藍牙未開啟"
         }
     }
 
@@ -130,14 +130,14 @@ extension BLEManager: CBCentralManagerDelegate {
                         rssi RSSI: NSNumber) {
         self.peripheral = peripheral
         self.peripheral?.delegate = self
-        statusText = "Connecting to \(peripheral.name ?? "MotoNav-S3")..."
+        statusText = "連線至 \(peripheral.name ?? "MotoNav-S3") 中..."
         central.stopScan()
         central.connect(peripheral, options: nil)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         isConnected = true
-        statusText = "Connected to MotoNav-S3"
+        statusText = "已連線 MotoNav-S3"
         peripheral.discoverServices([Self.serviceUUID])
     }
 
@@ -149,7 +149,7 @@ extension BLEManager: CBCentralManagerDelegate {
         geomChr = nil
         textChr = nil
         batteryChr = nil
-        statusText = "Disconnected - reconnecting..."
+        statusText = "藍牙已斷開，重連中..."
         reconnect()
     }
 }

@@ -17,17 +17,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Connects via BLE to your ESP32-S3 motorcycle navigation display to stream turn, map, and lane guidance.</string>
+	<string>透過藍牙連線至 ESP32-S3 電單車導航顯示器，即時同步路線、轉彎提示與行車線。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Tracks GPS position and speed in the background while your phone is in your pocket on the motorcycle.</string>
+	<string>當手機放於褲袋或背囊時，於背景持續追蹤電單車 GPS 位置與車速。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Tracks GPS position and speed for motorcycle turn-by-turn navigation.</string>
+	<string>用於電單車實時導航、計算距離與傳送路線至車頭顯示器。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

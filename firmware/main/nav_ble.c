@@ -1,5 +1,6 @@
 #include "nav_ble.h"
 
+#include <math.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -47,6 +48,14 @@ static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_batt_val_handle = 0;
 static bool s_batt_notify_en = false;
 static uint32_t s_last_batt_notify_ms = 0;
+static bool s_heading_init = false;
+
+static float wrap_deg360(float deg)
+{
+    while (deg >= 360.0f) deg -= 360.0f;
+    while (deg < 0.0f) deg += 360.0f;
+    return deg;
+}
 
 static void start_advertising(void);
 
@@ -59,10 +68,11 @@ static void load_demo_scene(uint8_t scene_idx)
 {
     s_state.demo_mode = true;
     s_state.nav_active = true;
-    s_state.hour = 13;
-    s_state.minute = 30;
+    s_state.hour = 22;
+    s_state.minute = 53;
 
     if (scene_idx == 0) {
+        /* Multi-lane right turn onto Nathan Rd */
         s_state.turn_icon = TURN_RIGHT;
         s_state.speed_kmh = 54;
         s_state.dist_m = 180;
@@ -70,13 +80,12 @@ static void load_demo_scene(uint8_t scene_idx)
         s_state.cam_alert = false;
         s_state.cam_limit_kmh = 0;
         s_state.cam_dist_m = 0;
-        snprintf(s_state.road_name, sizeof(s_state.road_name), "Nathan Rd");
+        snprintf(s_state.road_name, sizeof(s_state.road_name), "彌敦道");
 
-        s_state.lane_count = 4;
-        s_state.lanes[0] = LANE_DIR_LEFT;
+        s_state.lane_count = 3;
+        s_state.lanes[0] = LANE_DIR_STRAIGHT;
         s_state.lanes[1] = LANE_DIR_STRAIGHT;
-        s_state.lanes[2] = LANE_VALID_BIT | LANE_DIR_STRAIGHT | LANE_DIR_RIGHT;
-        s_state.lanes[3] = LANE_VALID_BIT | LANE_DIR_RIGHT;
+        s_state.lanes[2] = LANE_VALID_BIT | LANE_DIR_RIGHT;
 
         s_state.point_count = 4;
         s_state.pts[0][0] = 0;   s_state.pts[0][1] = -20;
@@ -89,6 +98,30 @@ static void load_demo_scene(uint8_t scene_idx)
         s_state.branch_bearings[1] = -90;
         s_state.branch_bearings[2] = 90;
     } else if (scene_idx == 1) {
+        /* Single-lane inner street -> floating lane pill hides automatically */
+        s_state.turn_icon = TURN_RIGHT;
+        s_state.speed_kmh = 28;
+        s_state.dist_m = 50;
+        s_state.eta_min = 4;
+        s_state.cam_alert = false;
+        s_state.cam_limit_kmh = 0;
+        s_state.cam_dist_m = 0;
+        snprintf(s_state.road_name, sizeof(s_state.road_name), "江西街");
+
+        s_state.lane_count = 0;
+
+        s_state.point_count = 4;
+        s_state.pts[0][0] = 0;  s_state.pts[0][1] = -15;
+        s_state.pts[1][0] = 0;  s_state.pts[1][1] = 40;
+        s_state.pts[2][0] = 28; s_state.pts[2][1] = 40;
+        s_state.pts[3][0] = 32; s_state.pts[3][1] = 110;
+
+        s_state.branch_count = 3;
+        s_state.branch_bearings[0] = 0;
+        s_state.branch_bearings[1] = 95;
+        s_state.branch_bearings[2] = -170;
+    } else if (scene_idx == 2) {
+        /* Cross-Harbour Tunnel 4 lanes + Speed Camera 70 */
         s_state.turn_icon = TURN_SLIGHT_RIGHT;
         s_state.speed_kmh = 68;
         s_state.dist_m = 220;
@@ -96,12 +129,13 @@ static void load_demo_scene(uint8_t scene_idx)
         s_state.cam_alert = true;
         s_state.cam_limit_kmh = 70;
         s_state.cam_dist_m = 190;
-        snprintf(s_state.road_name, sizeof(s_state.road_name), "Cross-Harbour Tnl");
+        snprintf(s_state.road_name, sizeof(s_state.road_name), "紅磡海底隧道");
 
-        s_state.lane_count = 3;
+        s_state.lane_count = 4;
         s_state.lanes[0] = LANE_DIR_STRAIGHT;
         s_state.lanes[1] = LANE_DIR_STRAIGHT;
         s_state.lanes[2] = LANE_VALID_BIT | LANE_DIR_SLIGHT_RIGHT;
+        s_state.lanes[3] = LANE_VALID_BIT | LANE_DIR_SLIGHT_RIGHT;
 
         s_state.point_count = 5;
         s_state.pts[0][0] = 0;   s_state.pts[0][1] = -20;
@@ -114,6 +148,7 @@ static void load_demo_scene(uint8_t scene_idx)
         s_state.branch_bearings[0] = 0;
         s_state.branch_bearings[1] = 35;
     } else {
+        /* Princess Margaret Rd Roundabout Exit 2 */
         s_state.turn_icon = TURN_ROUNDABOUT;
         s_state.speed_kmh = 36;
         s_state.dist_m = 110;
@@ -121,17 +156,23 @@ static void load_demo_scene(uint8_t scene_idx)
         s_state.cam_alert = false;
         s_state.cam_limit_kmh = 0;
         s_state.cam_dist_m = 0;
-        snprintf(s_state.road_name, sizeof(s_state.road_name), "Exit 2 Princess Rd");
+        snprintf(s_state.road_name, sizeof(s_state.road_name), "公主道 2號出口");
 
-        s_state.lane_count = 2;
+        s_state.lane_count = 3;
         s_state.lanes[0] = LANE_DIR_LEFT;
-        s_state.lanes[1] = LANE_VALID_BIT | LANE_DIR_STRAIGHT | LANE_DIR_RIGHT;
+        s_state.lanes[1] = LANE_VALID_BIT | LANE_DIR_STRAIGHT;
+        s_state.lanes[2] = LANE_DIR_SLIGHT_RIGHT;
 
-        s_state.point_count = 4;
-        s_state.pts[0][0] = 0;  s_state.pts[0][1] = -20;
-        s_state.pts[1][0] = 0;  s_state.pts[1][1] = 55;
-        s_state.pts[2][0] = 34; s_state.pts[2][1] = 90;
-        s_state.pts[3][0] = 0;  s_state.pts[3][1] = 145;
+        s_state.point_count = 9;
+        s_state.pts[0][0] = 0;   s_state.pts[0][1] = -20;
+        s_state.pts[1][0] = 0;   s_state.pts[1][1] = 55;
+        s_state.pts[2][0] = -18; s_state.pts[2][1] = 60;
+        s_state.pts[3][0] = -30; s_state.pts[3][1] = 72;
+        s_state.pts[4][0] = -35; s_state.pts[4][1] = 90;
+        s_state.pts[5][0] = -30; s_state.pts[5][1] = 108;
+        s_state.pts[6][0] = -18; s_state.pts[6][1] = 120;
+        s_state.pts[7][0] = 0;   s_state.pts[7][1] = 125;
+        s_state.pts[8][0] = 0;   s_state.pts[8][1] = 195;
 
         s_state.branch_count = 4;
         s_state.branch_bearings[0] = 0;
@@ -188,6 +229,10 @@ static int gatt_chr_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             s_state.dist_m = pkt.dist_m;
             s_state.eta_min = pkt.eta_min;
             s_state.heading_deg = pkt.heading_deg;
+            if (!s_heading_init && pkt.heading_deg >= 0) {
+                s_state.fused_heading_deg = wrap_deg360((float)pkt.heading_deg);
+                s_heading_init = true;
+            }
             s_state.cam_limit_kmh = pkt.cam_limit_kmh;
             s_state.cam_dist_m = pkt.cam_dist_m;
             s_state.lane_count = (pkt.lane_count > NAV_MAX_LANES) ? NAV_MAX_LANES : pkt.lane_count;
@@ -313,6 +358,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (xSemaphoreTake(s_state_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
             s_state.ble_connected = false;
             s_state.demo_mode = true;
+            s_heading_init = false;
             xSemaphoreGive(s_state_mux);
         }
         start_advertising();
@@ -452,7 +498,7 @@ void nav_state_get_snapshot(nav_state_t *out)
     }
 }
 
-void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t *imu)
+void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t *imu, float dt_sec)
 {
     if (!s_state_mux) return;
 
@@ -462,7 +508,20 @@ void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t 
 
     if (xSemaphoreTake(s_state_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
         if (pmu) s_state.pmu = *pmu;
-        if (imu) s_state.imu = *imu;
+        if (imu) {
+            s_state.imu = *imu;
+            if (imu->ok && dt_sec > 0.0f && dt_sec < 0.25f) {
+                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + imu->yaw_rate_dps * dt_sec);
+            }
+            if (s_state.ble_connected && s_state.nav_active &&
+                s_state.speed_kmh >= 10 && s_state.heading_deg >= 0) {
+                float target = wrap_deg360((float)s_state.heading_deg);
+                float diff = target - s_state.fused_heading_deg;
+                while (diff > 180.0f) diff -= 360.0f;
+                while (diff < -180.0f) diff += 360.0f;
+                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + diff * 0.06f);
+            }
+        }
         if (s_state.ble_connected && s_batt_notify_en &&
             (t - s_last_batt_notify_ms >= 2000)) {
             build_battery_pkt(&pkt);
@@ -494,12 +553,12 @@ void nav_demo_tick(uint32_t t_ms)
             s_state.demo_mode = true;
             if (s_state.dist_m > 16) {
                 s_state.dist_m -= 6;
-                /* Scroll route points downward gently to simulate riding */
+                /* Scroll North-Up route downward gently when approaching intersection */
                 for (uint8_t i = 0; i < s_state.point_count; i++) {
                     s_state.pts[i][1] -= 3;
                 }
             } else {
-                s_scene = (uint8_t)((s_scene + 1) % 3);
+                s_scene = (uint8_t)((s_scene + 1) % 4);
                 load_demo_scene(s_scene);
             }
         }

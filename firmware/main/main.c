@@ -152,7 +152,7 @@ void app_main(void)
             }
         }
 
-        /* 4. Update IMU at ~25Hz */
+        /* 4. Update IMU & 25Hz sensor/heading fusion */
         if (now_ms - last_imu_ms >= 40) {
             float dt = (float)(now_ms - last_imu_ms) / 1000.0f;
             last_imu_ms = now_ms;
@@ -164,6 +164,9 @@ void app_main(void)
                     ESP_LOGI(TAG, "Motion wake: brightness restored");
                 }
             }
+            nav_state_update_sensors(&pmu, &imu, dt);
+        } else {
+            nav_state_update_sensors(&pmu, NULL, 0.0f);
         }
 
         /* 5. Update AXP2101 Battery PMU at 1Hz */
@@ -184,12 +187,11 @@ void app_main(void)
             ESP_LOGI(TAG, "Parked idle: auto-dim to 15%%");
         }
 
-        /* 7. Feed sensor snapshot to BLE & advance demo when disconnected */
-        nav_state_update_sensors(&pmu, &imu);
+        /* 7. Advance built-in HK demo when disconnected */
         nav_demo_tick(now_ms);
 
-        /* 8. Refresh LVGL UI at ~10Hz */
-        if (now_ms - last_ui_ms >= 100) {
+        /* 8. Refresh LVGL UI at 20Hz for smooth IMU map rotation & SC77 tilt */
+        if (now_ms - last_ui_ms >= 50) {
             last_ui_ms = now_ms;
             nav_state_get_snapshot(&snap);
             if (bsp_display_lock(30)) {

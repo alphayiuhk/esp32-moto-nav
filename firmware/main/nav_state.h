@@ -94,6 +94,7 @@ typedef struct {
 
     uint8_t hour;
     uint8_t minute;
+    float fused_heading_deg; /* 25Hz IMU yaw + GPS heading complementary fusion */
     char road_name[NAV_ROAD_MAX_LEN];
 
     uint8_t point_count;

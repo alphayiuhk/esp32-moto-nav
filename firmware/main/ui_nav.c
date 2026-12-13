@@ -1,4 +1,6 @@
 #include "ui_nav.h"
+#include "font_hk_16.h"
+#include "moto_icon.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -8,13 +10,19 @@
 #define LCD_W 240
 #define LCD_H 284
 
-#define MAP_Y0       52
-#define MAP_H        166
-#define MAP_RIDER_X  120
-#define MAP_RIDER_Y  126 /* relative inside map_cont (52 + 126 = 178 on screen) */
+/* V2 Safe-Padded 172px Map Layout */
+#define TOP_BAR_H           60
+#define MAP_Y0              60
+#define MAP_H               172
+#define BOT_BAR_H           (LCD_H - (MAP_Y0 + MAP_H)) /* 52 */
+#define MAP_RIDER_X         120
+#define MAP_RIDER_Y_LOW     130 /* screen y = 190 (cruising / single-lane) */
+#define MAP_RIDER_Y_HIGH    104 /* screen y = 164 (floating lane pill visible) */
 
-#define UI_MAX_LANES_SHOW 6
-#define UI_MAX_BRANCHES   6
+#define UI_MAX_LANES_SHOW   5
+#define UI_MAX_BRANCHES     6
+#define FLOAT_LANE_Y        128 /* relative inside map_cont -> screen y=188..230 */
+#define FLOAT_LANE_H        42
 
 static ui_page_t s_page = UI_PAGE_NAV;
 static uint8_t s_zoom_idx = 1; /* 0:100m, 1:200m, 2:500m */
@@ -25,7 +33,7 @@ static volatile ui_action_t s_pending_action = UI_ACTION_NONE;
 static lv_obj_t *s_page_nav = NULL;
 static lv_obj_t *s_page_tel = NULL;
 
-/* Nav Top Bar */
+/* Nav Top Bar (y = 0..60, safe x = 24..216, y >= 14) */
 static lv_obj_t *s_top_bar = NULL;
 static lv_obj_t *s_turn_line = NULL;
 static lv_point_precise_t s_turn_pts[6];
@@ -33,7 +41,7 @@ static lv_obj_t *s_lbl_dist = NULL;
 static lv_obj_t *s_lbl_speed = NULL;
 static lv_obj_t *s_lbl_batt_top = NULL;
 
-/* Nav Middle Map */
+/* Nav Middle Map (y = 60..232, height = 172px) */
 static lv_obj_t *s_map_cont = NULL;
 static lv_obj_t *s_ring_circle = NULL;
 static lv_obj_t *s_roundabout_circle = NULL;
@@ -43,34 +51,40 @@ static lv_obj_t *s_route_glow = NULL;
 static lv_obj_t *s_route_core = NULL;
 static lv_point_precise_t s_route_pts[NAV_MAX_ROUTE_PTS];
 static lv_obj_t *s_rider_tri = NULL;
-static lv_point_precise_t s_rider_pts[4] = {
-    {MAP_RIDER_X, MAP_RIDER_Y - 12},
-    {MAP_RIDER_X - 9, MAP_RIDER_Y + 9},
-    {MAP_RIDER_X + 9, MAP_RIDER_Y + 9},
-    {MAP_RIDER_X, MAP_RIDER_Y - 12},
-};
+static lv_point_precise_t s_rider_pts[4];
+static lv_obj_t *s_compass_n_line = NULL;
+static lv_obj_t *s_compass_s_line = NULL;
+static lv_point_precise_t s_compass_n_pts[2];
+static lv_point_precise_t s_compass_s_pts[2];
 static lv_obj_t *s_lbl_zoom = NULL;
 static lv_obj_t *s_cam_badge = NULL;
 static lv_obj_t *s_lbl_cam = NULL;
 static lv_obj_t *s_cam_border = NULL;
 
-/* Nav Bottom Bar + Lanes */
+/* Enlarged Dynamic Floating Lane Guidance Pill (dist <= 250m & lanes >= 2) */
+static lv_obj_t *s_float_lane_box = NULL;
+static lv_obj_t *s_lane_dividers[UI_MAX_LANES_SHOW - 1];
+static lv_point_precise_t s_lane_div_pts[UI_MAX_LANES_SHOW - 1][2];
+static lv_obj_t *s_lane_lines[UI_MAX_LANES_SHOW];
+static lv_point_precise_t s_lane_pts[UI_MAX_LANES_SHOW][6];
+
+/* Clean Centered Bottom Bar (y = 232..284, safe x = 32..208) */
 static lv_obj_t *s_bot_bar = NULL;
-static lv_obj_t *s_lane_pills[UI_MAX_LANES_SHOW];
-static lv_obj_t *s_lane_lines[UI_MAX_LANES_SHOW][3];
-static lv_point_precise_t s_lane_pts[UI_MAX_LANES_SHOW][3][3];
 static lv_obj_t *s_lbl_road = NULL;
 static lv_obj_t *s_lbl_status = NULL;
 
-/* Telemetry & Battery Page */
+/* Telemetry & Battery Page (safe x = 26..214 on top/bottom corners) */
 static lv_obj_t *s_lean_arc = NULL;
+static lv_obj_t *s_road_line = NULL;
+static lv_point_precise_t s_road_line_pts[2] = {{48, 104}, {192, 104}};
+static lv_obj_t *s_moto_img = NULL;
 static lv_obj_t *s_lbl_lean = NULL;
 static lv_obj_t *s_lbl_lean_max = NULL;
 static lv_obj_t *s_lbl_tel_batt = NULL;
 static lv_obj_t *s_lbl_tel_volt = NULL;
 static lv_obj_t *s_lbl_tel_state = NULL;
 static lv_obj_t *s_lbl_tel_bri = NULL;
-static lv_obj_t *s_lbl_tel_lock = NULL;
+static lv_obj_t *s_lbl_tel_pwr = NULL;
 
 static void post_action(ui_action_t act)
 {
@@ -99,118 +113,132 @@ static void style_clean_box(lv_obj_t *obj, uint32_t bg_hex)
 
 static void update_turn_arrow(uint8_t turn_icon)
 {
-    int cnt = 3;
+    /* Coordinates padded inside x = 22..50, y = 16..48 */
+    int cnt = 5;
     switch (turn_icon) {
     case TURN_RIGHT:
     case TURN_SHARP_RIGHT:
-        s_turn_pts[0] = (lv_point_precise_t){14, 38};
-        s_turn_pts[1] = (lv_point_precise_t){14, 14};
-        s_turn_pts[2] = (lv_point_precise_t){38, 14};
-        s_turn_pts[3] = (lv_point_precise_t){30, 7};
-        s_turn_pts[4] = (lv_point_precise_t){38, 14};
-        s_turn_pts[5] = (lv_point_precise_t){30, 21};
+        s_turn_pts[0] = (lv_point_precise_t){24, 44};
+        s_turn_pts[1] = (lv_point_precise_t){24, 22};
+        s_turn_pts[2] = (lv_point_precise_t){44, 22};
+        s_turn_pts[3] = (lv_point_precise_t){37, 16};
+        s_turn_pts[4] = (lv_point_precise_t){44, 22};
+        s_turn_pts[5] = (lv_point_precise_t){37, 28};
         cnt = 6;
         break;
     case TURN_LEFT:
     case TURN_SHARP_LEFT:
-        s_turn_pts[0] = (lv_point_precise_t){34, 38};
-        s_turn_pts[1] = (lv_point_precise_t){34, 14};
-        s_turn_pts[2] = (lv_point_precise_t){10, 14};
-        s_turn_pts[3] = (lv_point_precise_t){18, 7};
-        s_turn_pts[4] = (lv_point_precise_t){10, 14};
-        s_turn_pts[5] = (lv_point_precise_t){18, 21};
+        s_turn_pts[0] = (lv_point_precise_t){44, 44};
+        s_turn_pts[1] = (lv_point_precise_t){44, 22};
+        s_turn_pts[2] = (lv_point_precise_t){24, 22};
+        s_turn_pts[3] = (lv_point_precise_t){31, 16};
+        s_turn_pts[4] = (lv_point_precise_t){24, 22};
+        s_turn_pts[5] = (lv_point_precise_t){31, 28};
         cnt = 6;
         break;
     case TURN_SLIGHT_RIGHT:
     case TURN_FORK:
-        s_turn_pts[0] = (lv_point_precise_t){16, 38};
-        s_turn_pts[1] = (lv_point_precise_t){16, 24};
-        s_turn_pts[2] = (lv_point_precise_t){34, 8};
-        s_turn_pts[3] = (lv_point_precise_t){23, 8};
-        s_turn_pts[4] = (lv_point_precise_t){34, 8};
-        s_turn_pts[5] = (lv_point_precise_t){34, 19};
+        s_turn_pts[0] = (lv_point_precise_t){26, 44};
+        s_turn_pts[1] = (lv_point_precise_t){26, 31};
+        s_turn_pts[2] = (lv_point_precise_t){42, 18};
+        s_turn_pts[3] = (lv_point_precise_t){33, 18};
+        s_turn_pts[4] = (lv_point_precise_t){42, 18};
+        s_turn_pts[5] = (lv_point_precise_t){42, 27};
         cnt = 6;
         break;
     case TURN_SLIGHT_LEFT:
-        s_turn_pts[0] = (lv_point_precise_t){32, 38};
-        s_turn_pts[1] = (lv_point_precise_t){32, 24};
-        s_turn_pts[2] = (lv_point_precise_t){14, 8};
-        s_turn_pts[3] = (lv_point_precise_t){25, 8};
-        s_turn_pts[4] = (lv_point_precise_t){14, 8};
-        s_turn_pts[5] = (lv_point_precise_t){14, 19};
+        s_turn_pts[0] = (lv_point_precise_t){42, 44};
+        s_turn_pts[1] = (lv_point_precise_t){42, 31};
+        s_turn_pts[2] = (lv_point_precise_t){26, 18};
+        s_turn_pts[3] = (lv_point_precise_t){35, 18};
+        s_turn_pts[4] = (lv_point_precise_t){26, 18};
+        s_turn_pts[5] = (lv_point_precise_t){26, 27};
         cnt = 6;
         break;
     case TURN_UTURN:
-        s_turn_pts[0] = (lv_point_precise_t){34, 38};
-        s_turn_pts[1] = (lv_point_precise_t){34, 12};
-        s_turn_pts[2] = (lv_point_precise_t){16, 12};
-        s_turn_pts[3] = (lv_point_precise_t){16, 32};
-        s_turn_pts[4] = (lv_point_precise_t){10, 24};
-        s_turn_pts[5] = (lv_point_precise_t){22, 24};
+        s_turn_pts[0] = (lv_point_precise_t){42, 44};
+        s_turn_pts[1] = (lv_point_precise_t){42, 20};
+        s_turn_pts[2] = (lv_point_precise_t){26, 20};
+        s_turn_pts[3] = (lv_point_precise_t){26, 38};
+        s_turn_pts[4] = (lv_point_precise_t){21, 31};
+        s_turn_pts[5] = (lv_point_precise_t){31, 31};
         cnt = 6;
         break;
-    default: /* STRAIGHT / ROUNDABOUT / ARRIVE */
-        s_turn_pts[0] = (lv_point_precise_t){24, 40};
-        s_turn_pts[1] = (lv_point_precise_t){24, 8};
-        s_turn_pts[2] = (lv_point_precise_t){15, 17};
-        s_turn_pts[3] = (lv_point_precise_t){24, 8};
-        s_turn_pts[4] = (lv_point_precise_t){33, 17};
+    default: /* STRAIGHT / ROUNDABOUT / MERGE / ARRIVE */
+        s_turn_pts[0] = (lv_point_precise_t){34, 46};
+        s_turn_pts[1] = (lv_point_precise_t){34, 16};
+        s_turn_pts[2] = (lv_point_precise_t){26, 24};
+        s_turn_pts[3] = (lv_point_precise_t){34, 16};
+        s_turn_pts[4] = (lv_point_precise_t){42, 24};
         cnt = 5;
         break;
     }
     lv_line_set_points(s_turn_line, s_turn_pts, cnt);
 }
 
-static void draw_lane_glyphs(int idx, uint8_t lane_mask, int pill_w)
+static void draw_floating_lane_arrow(int idx, int cx, uint8_t lane_mask)
 {
     bool valid = (lane_mask & LANE_VALID_BIT) != 0;
-    lv_color_t fg = valid ? lv_color_hex(0x4ADE80) : lv_color_hex(0x6B7280);
-    lv_color_t bg = valid ? lv_color_hex(0x052E16) : lv_color_hex(0x111827);
-    lv_color_t bd = valid ? lv_color_hex(0x22C55E) : lv_color_hex(0x1F2937);
+    lv_color_t fg = valid ? lv_color_hex(0x22C55E) : lv_color_hex(0x4B5563);
+    int sw = valid ? 4 : 3;
+    int cy = FLOAT_LANE_H / 2; /* 21 */
+    int cnt = 5;
 
-    lv_obj_set_style_bg_color(s_lane_pills[idx], bg, 0);
-    lv_obj_set_style_border_color(s_lane_pills[idx], bd, 0);
+    lv_obj_set_style_line_color(s_lane_lines[idx], fg, 0);
+    lv_obj_set_style_line_width(s_lane_lines[idx], sw, 0);
 
-    int cx = pill_w / 2;
-    int cy = 16;
+    if (lane_mask & LANE_DIR_RIGHT) {
+        s_lane_pts[idx][0] = (lv_point_precise_t){cx - 5, cy + 12};
+        s_lane_pts[idx][1] = (lv_point_precise_t){cx - 5, cy - 3};
+        s_lane_pts[idx][2] = (lv_point_precise_t){cx + 9, cy - 3};
+        s_lane_pts[idx][3] = (lv_point_precise_t){cx + 3, cy - 9};
+        s_lane_pts[idx][4] = (lv_point_precise_t){cx + 9, cy - 3};
+        s_lane_pts[idx][5] = (lv_point_precise_t){cx + 3, cy + 3};
+        cnt = 6;
+    } else if (lane_mask & LANE_DIR_LEFT) {
+        s_lane_pts[idx][0] = (lv_point_precise_t){cx + 5, cy + 12};
+        s_lane_pts[idx][1] = (lv_point_precise_t){cx + 5, cy - 3};
+        s_lane_pts[idx][2] = (lv_point_precise_t){cx - 9, cy - 3};
+        s_lane_pts[idx][3] = (lv_point_precise_t){cx - 3, cy - 9};
+        s_lane_pts[idx][4] = (lv_point_precise_t){cx - 9, cy - 3};
+        s_lane_pts[idx][5] = (lv_point_precise_t){cx - 3, cy + 3};
+        cnt = 6;
+    } else if (lane_mask & LANE_DIR_SLIGHT_RIGHT) {
+        s_lane_pts[idx][0] = (lv_point_precise_t){cx - 4, cy + 12};
+        s_lane_pts[idx][1] = (lv_point_precise_t){cx - 4, cy + 2};
+        s_lane_pts[idx][2] = (lv_point_precise_t){cx + 8, cy - 10};
+        s_lane_pts[idx][3] = (lv_point_precise_t){cx + 1, cy - 10};
+        s_lane_pts[idx][4] = (lv_point_precise_t){cx + 8, cy - 10};
+        s_lane_pts[idx][5] = (lv_point_precise_t){cx + 8, cy - 3};
+        cnt = 6;
+    } else if (lane_mask & LANE_DIR_SLIGHT_LEFT) {
+        s_lane_pts[idx][0] = (lv_point_precise_t){cx + 4, cy + 12};
+        s_lane_pts[idx][1] = (lv_point_precise_t){cx + 4, cy + 2};
+        s_lane_pts[idx][2] = (lv_point_precise_t){cx - 8, cy - 10};
+        s_lane_pts[idx][3] = (lv_point_precise_t){cx - 1, cy - 10};
+        s_lane_pts[idx][4] = (lv_point_precise_t){cx - 8, cy - 10};
+        s_lane_pts[idx][5] = (lv_point_precise_t){cx - 8, cy - 3};
+        cnt = 6;
+    } else {
+        s_lane_pts[idx][0] = (lv_point_precise_t){cx, cy + 12};
+        s_lane_pts[idx][1] = (lv_point_precise_t){cx, cy - 11};
+        s_lane_pts[idx][2] = (lv_point_precise_t){cx - 6, cy - 5};
+        s_lane_pts[idx][3] = (lv_point_precise_t){cx, cy - 11};
+        s_lane_pts[idx][4] = (lv_point_precise_t){cx + 6, cy - 5};
+        cnt = 5;
+    }
+    lv_line_set_points(s_lane_lines[idx], s_lane_pts[idx], cnt);
+    lv_obj_remove_flag(s_lane_lines[idx], LV_OBJ_FLAG_HIDDEN);
+}
 
-    for (int k = 0; k < 3; k++) {
-        lv_obj_add_flag(s_lane_lines[idx][k], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_line_color(s_lane_lines[idx][k], fg, 0);
-    }
-
-    int slot = 0;
-    if ((lane_mask & LANE_DIR_STRAIGHT) && slot < 3) {
-        s_lane_pts[idx][slot][0] = (lv_point_precise_t){cx, cy + 10};
-        s_lane_pts[idx][slot][1] = (lv_point_precise_t){cx, cy - 10};
-        s_lane_pts[idx][slot][2] = (lv_point_precise_t){cx - 4, cy - 5};
-        lv_line_set_points(s_lane_lines[idx][slot], s_lane_pts[idx][slot], 3);
-        lv_obj_remove_flag(s_lane_lines[idx][slot], LV_OBJ_FLAG_HIDDEN);
-        slot++;
-    }
-    if ((lane_mask & (LANE_DIR_RIGHT | LANE_DIR_SLIGHT_RIGHT)) && slot < 3) {
-        s_lane_pts[idx][slot][0] = (lv_point_precise_t){cx, cy + 9};
-        s_lane_pts[idx][slot][1] = (lv_point_precise_t){cx, cy};
-        s_lane_pts[idx][slot][2] = (lv_point_precise_t){cx + 9, cy - 5};
-        lv_line_set_points(s_lane_lines[idx][slot], s_lane_pts[idx][slot], 3);
-        lv_obj_remove_flag(s_lane_lines[idx][slot], LV_OBJ_FLAG_HIDDEN);
-        slot++;
-    }
-    if ((lane_mask & (LANE_DIR_LEFT | LANE_DIR_SLIGHT_LEFT)) && slot < 3) {
-        s_lane_pts[idx][slot][0] = (lv_point_precise_t){cx, cy + 9};
-        s_lane_pts[idx][slot][1] = (lv_point_precise_t){cx, cy};
-        s_lane_pts[idx][slot][2] = (lv_point_precise_t){cx - 9, cy - 5};
-        lv_line_set_points(s_lane_lines[idx][slot], s_lane_pts[idx][slot], 3);
-        lv_obj_remove_flag(s_lane_lines[idx][slot], LV_OBJ_FLAG_HIDDEN);
-        slot++;
-    }
-    if ((lane_mask & LANE_DIR_UTURN) && slot < 3) {
-        s_lane_pts[idx][slot][0] = (lv_point_precise_t){cx + 4, cy + 9};
-        s_lane_pts[idx][slot][1] = (lv_point_precise_t){cx + 4, cy - 6};
-        s_lane_pts[idx][slot][2] = (lv_point_precise_t){cx - 5, cy - 6};
-        lv_line_set_points(s_lane_lines[idx][slot], s_lane_pts[idx][slot], 3);
-        lv_obj_remove_flag(s_lane_lines[idx][slot], LV_OBJ_FLAG_HIDDEN);
-    }
+static void update_rider_geometry(int32_t rider_y)
+{
+    lv_obj_set_pos(s_ring_circle, MAP_RIDER_X - 56, rider_y - 56);
+    s_rider_pts[0] = (lv_point_precise_t){MAP_RIDER_X, rider_y - 12};
+    s_rider_pts[1] = (lv_point_precise_t){MAP_RIDER_X - 9, rider_y + 9};
+    s_rider_pts[2] = (lv_point_precise_t){MAP_RIDER_X + 9, rider_y + 9};
+    s_rider_pts[3] = (lv_point_precise_t){MAP_RIDER_X, rider_y - 12};
+    lv_line_set_points(s_rider_tri, s_rider_pts, 4);
 }
 
 void ui_nav_init(void)
@@ -223,7 +251,7 @@ void ui_nav_init(void)
     lv_obj_set_size(s_page_nav, LCD_W, LCD_H);
     style_clean_box(s_page_nav, 0x000000);
 
-    /* Middle Map Container (added first so top/bottom bars clip cleanly over route lines) */
+    /* Middle Map Container (y = 60..232, height = 172px) */
     s_map_cont = lv_obj_create(s_page_nav);
     lv_obj_set_pos(s_map_cont, 0, MAP_Y0);
     lv_obj_set_size(s_map_cont, LCD_W, MAP_H);
@@ -234,7 +262,7 @@ void ui_nav_init(void)
     /* Subtle range ring around rider */
     s_ring_circle = lv_obj_create(s_map_cont);
     lv_obj_set_size(s_ring_circle, 112, 112);
-    lv_obj_set_pos(s_ring_circle, MAP_RIDER_X - 56, MAP_RIDER_Y - 56);
+    lv_obj_set_pos(s_ring_circle, MAP_RIDER_X - 56, MAP_RIDER_Y_LOW - 56);
     lv_obj_remove_flag(s_ring_circle, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(s_ring_circle, LV_OPA_TRANSP, 0);
     lv_obj_set_style_radius(s_ring_circle, LV_RADIUS_CIRCLE, 0);
@@ -244,7 +272,7 @@ void ui_nav_init(void)
     /* Roundabout ring (shown only for TURN_ROUNDABOUT) */
     s_roundabout_circle = lv_obj_create(s_map_cont);
     lv_obj_set_size(s_roundabout_circle, 60, 60);
-    lv_obj_set_pos(s_roundabout_circle, MAP_RIDER_X - 30, 32);
+    lv_obj_set_pos(s_roundabout_circle, MAP_RIDER_X - 30, 36);
     lv_obj_remove_flag(s_roundabout_circle, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(s_roundabout_circle, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(s_roundabout_circle, LV_OPA_COVER, 0);
@@ -278,42 +306,95 @@ void ui_nav_init(void)
     lv_obj_set_style_line_width(s_rider_tri, 4, 0);
     lv_obj_set_style_line_color(s_rider_tri, lv_color_hex(0xFACC15), 0);
     lv_obj_set_style_line_rounded(s_rider_tri, true, 0);
-    lv_line_set_points(s_rider_tri, s_rider_pts, 4);
+    update_rider_geometry(MAP_RIDER_Y_LOW);
 
-    /* Zoom Pill */
+    /* North Compass (top-left of map: center at 28, 18 inside map_cont) */
+    lv_obj_t *comp_bg = lv_obj_create(s_map_cont);
+    lv_obj_set_size(comp_bg, 26, 26);
+    lv_obj_set_pos(comp_bg, 15, 5);
+    style_clean_box(comp_bg, 0x111827);
+    lv_obj_set_style_radius(comp_bg, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(comp_bg, 1, 0);
+    lv_obj_set_style_border_color(comp_bg, lv_color_hex(0x374151), 0);
+    lv_obj_remove_flag(comp_bg, LV_OBJ_FLAG_CLICKABLE);
+
+    s_compass_s_line = lv_line_create(s_map_cont);
+    lv_obj_set_style_line_width(s_compass_s_line, 3, 0);
+    lv_obj_set_style_line_color(s_compass_s_line, lv_color_hex(0x6B7280), 0);
+    lv_obj_set_style_line_rounded(s_compass_s_line, true, 0);
+
+    s_compass_n_line = lv_line_create(s_map_cont);
+    lv_obj_set_style_line_width(s_compass_n_line, 3, 0);
+    lv_obj_set_style_line_color(s_compass_n_line, lv_color_hex(0xEF4444), 0);
+    lv_obj_set_style_line_rounded(s_compass_n_line, true, 0);
+
+    lv_obj_t *lbl_n = lv_label_create(s_map_cont);
+    lv_obj_set_pos(lbl_n, 18, 32);
+    lv_obj_set_width(lbl_n, 20);
+    lv_obj_set_style_text_align(lbl_n, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(lbl_n, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lbl_n, lv_color_hex(0x9CA3AF), 0);
+    lv_label_set_text(lbl_n, "N");
+
+    /* Zoom Pill neatly under North Compass (x=12..58, y=50..72 inside map_cont) */
     lv_obj_t *zoom_pill = lv_obj_create(s_map_cont);
-    lv_obj_set_size(zoom_pill, 52, 22);
-    lv_obj_set_pos(zoom_pill, 8, MAP_H - 28);
+    lv_obj_set_size(zoom_pill, 46, 22);
+    lv_obj_set_pos(zoom_pill, 12, 50);
     style_clean_box(zoom_pill, 0x111827);
-    lv_obj_set_style_radius(zoom_pill, 4, 0);
+    lv_obj_set_style_radius(zoom_pill, 5, 0);
     lv_obj_set_style_border_width(zoom_pill, 1, 0);
     lv_obj_set_style_border_color(zoom_pill, lv_color_hex(0x374151), 0);
     lv_obj_remove_flag(zoom_pill, LV_OBJ_FLAG_CLICKABLE);
     s_lbl_zoom = lv_label_create(zoom_pill);
-    lv_obj_set_style_text_font(s_lbl_zoom, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lbl_zoom, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_zoom, lv_color_hex(0xD1D5DB), 0);
-    lv_label_set_text(s_lbl_zoom, "200m");
+    lv_label_set_text(s_lbl_zoom, "200米");
     lv_obj_center(s_lbl_zoom);
 
-    /* Speed Camera Badge */
+    /* Speed Camera Badge (top-right inside map_cont) */
     s_cam_badge = lv_obj_create(s_map_cont);
-    lv_obj_set_size(s_cam_badge, 86, 26);
-    lv_obj_set_pos(s_cam_badge, LCD_W - 94, 6);
+    lv_obj_set_size(s_cam_badge, 80, 26);
+    lv_obj_set_pos(s_cam_badge, LCD_W - 96, 6);
     style_clean_box(s_cam_badge, 0xDC2626);
     lv_obj_set_style_radius(s_cam_badge, 6, 0);
     lv_obj_set_style_border_width(s_cam_badge, 1, 0);
     lv_obj_set_style_border_color(s_cam_badge, lv_color_hex(0xFECACA), 0);
+    lv_obj_remove_flag(s_cam_badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_cam_badge, LV_OBJ_FLAG_HIDDEN);
     s_lbl_cam = lv_label_create(s_cam_badge);
-    lv_obj_set_style_text_font(s_lbl_cam, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_lbl_cam, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_cam, lv_color_hex(0xFFFFFF), 0);
-    lv_label_set_text(s_lbl_cam, "CAM 70");
+    lv_label_set_text(s_lbl_cam, "快相 70");
     lv_obj_center(s_lbl_cam);
 
-    /* TOP BAR (0..52) */
+    /* Enlarged Dynamic Floating Lane Guidance Pill (y = 128..170 inside map_cont) */
+    s_float_lane_box = lv_obj_create(s_map_cont);
+    lv_obj_set_pos(s_float_lane_box, 30, FLOAT_LANE_Y);
+    lv_obj_set_size(s_float_lane_box, 180, FLOAT_LANE_H);
+    style_clean_box(s_float_lane_box, 0x0F172A);
+    lv_obj_set_style_bg_opa(s_float_lane_box, LV_OPA_90, 0);
+    lv_obj_set_style_radius(s_float_lane_box, 11, 0);
+    lv_obj_set_style_border_width(s_float_lane_box, 1, 0);
+    lv_obj_set_style_border_color(s_float_lane_box, lv_color_hex(0x334155), 0);
+    lv_obj_remove_flag(s_float_lane_box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_float_lane_box, LV_OBJ_FLAG_HIDDEN);
+
+    for (int i = 0; i < UI_MAX_LANES_SHOW - 1; i++) {
+        s_lane_dividers[i] = lv_line_create(s_float_lane_box);
+        lv_obj_set_style_line_width(s_lane_dividers[i], 1, 0);
+        lv_obj_set_style_line_color(s_lane_dividers[i], lv_color_hex(0x1E293B), 0);
+        lv_obj_add_flag(s_lane_dividers[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
+        s_lane_lines[i] = lv_line_create(s_float_lane_box);
+        lv_obj_set_style_line_rounded(s_lane_lines[i], true, 0);
+        lv_obj_add_flag(s_lane_lines[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* TOP BAR (y = 0..60, safe corner padding x = 24..216, y >= 14) */
     s_top_bar = lv_obj_create(s_page_nav);
     lv_obj_set_pos(s_top_bar, 0, 0);
-    lv_obj_set_size(s_top_bar, LCD_W, MAP_Y0);
+    lv_obj_set_size(s_top_bar, LCD_W, TOP_BAR_H);
     style_clean_box(s_top_bar, 0x0B0F14);
     lv_obj_set_style_border_side(s_top_bar, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_width(s_top_bar, 1, 0);
@@ -327,40 +408,42 @@ void ui_nav_init(void)
     lv_obj_set_style_line_rounded(s_turn_line, true, 0);
 
     s_lbl_dist = lv_label_create(s_top_bar);
-    lv_obj_set_pos(s_lbl_dist, 50, 12);
-    lv_obj_set_style_text_font(s_lbl_dist, &lv_font_montserrat_24, 0);
+    lv_obj_set_pos(s_lbl_dist, 54, 22);
+    lv_obj_set_width(s_lbl_dist, 72);
+    lv_label_set_long_mode(s_lbl_dist, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_font(s_lbl_dist, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_dist, lv_color_hex(0xFFFFFF), 0);
-    lv_label_set_text(s_lbl_dist, "180 m");
+    lv_label_set_text(s_lbl_dist, "180 米");
 
     s_lbl_speed = lv_label_create(s_top_bar);
-    lv_obj_set_pos(s_lbl_speed, 140, 6);
-    lv_obj_set_width(s_lbl_speed, 46);
+    lv_obj_set_pos(s_lbl_speed, 124, 14);
+    lv_obj_set_width(s_lbl_speed, 44);
     lv_obj_set_style_text_align(s_lbl_speed, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(s_lbl_speed, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(s_lbl_speed, lv_color_hex(0x38BDF8), 0);
     lv_label_set_text(s_lbl_speed, "54");
 
     lv_obj_t *lbl_kmh = lv_label_create(s_top_bar);
-    lv_obj_set_pos(lbl_kmh, 140, 29);
-    lv_obj_set_width(lbl_kmh, 46);
+    lv_obj_set_pos(lbl_kmh, 124, 36);
+    lv_obj_set_width(lbl_kmh, 44);
     lv_obj_set_style_text_align(lbl_kmh, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(lbl_kmh, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(lbl_kmh, lv_color_hex(0x9CA3AF), 0);
     lv_label_set_text(lbl_kmh, "km/h");
 
-    /* Top-right live Battery % readout */
+    /* Top-right live Battery % safely inside x=216 */
     s_lbl_batt_top = lv_label_create(s_top_bar);
-    lv_obj_set_pos(s_lbl_batt_top, 188, 15);
-    lv_obj_set_width(s_lbl_batt_top, 46);
+    lv_obj_set_pos(s_lbl_batt_top, 172, 22);
+    lv_obj_set_width(s_lbl_batt_top, 44);
     lv_obj_set_style_text_align(s_lbl_batt_top, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(s_lbl_batt_top, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(0x4ADE80), 0);
     lv_label_set_text(s_lbl_batt_top, "USB");
 
-    /* BOTTOM BAR (218..284) */
+    /* CLEAN CENTERED BOTTOM BAR (y = 232..284, safe inside x = 32..208) */
     s_bot_bar = lv_obj_create(s_page_nav);
     lv_obj_set_pos(s_bot_bar, 0, MAP_Y0 + MAP_H);
-    lv_obj_set_size(s_bot_bar, LCD_W, LCD_H - (MAP_Y0 + MAP_H));
+    lv_obj_set_size(s_bot_bar, LCD_W, BOT_BAR_H);
     style_clean_box(s_bot_bar, 0x0B0F14);
     lv_obj_set_style_border_side(s_bot_bar, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(s_bot_bar, 1, 0);
@@ -368,149 +451,157 @@ void ui_nav_init(void)
     lv_obj_add_flag(s_bot_bar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_bot_bar, on_bot_click, LV_EVENT_CLICKED, NULL);
 
-    for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
-        s_lane_pills[i] = lv_obj_create(s_bot_bar);
-        style_clean_box(s_lane_pills[i], 0x111827);
-        lv_obj_set_style_radius(s_lane_pills[i], 6, 0);
-        lv_obj_set_style_border_width(s_lane_pills[i], 1, 0);
-        lv_obj_remove_flag(s_lane_pills[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(s_lane_pills[i], LV_OBJ_FLAG_HIDDEN);
-
-        for (int k = 0; k < 3; k++) {
-            s_lane_lines[i][k] = lv_line_create(s_lane_pills[i]);
-            lv_obj_set_style_line_width(s_lane_lines[i][k], 3, 0);
-            lv_obj_set_style_line_rounded(s_lane_lines[i][k], true, 0);
-        }
-    }
-
     s_lbl_road = lv_label_create(s_bot_bar);
-    lv_obj_set_pos(s_lbl_road, 8, 44);
-    lv_obj_set_width(s_lbl_road, 146);
+    lv_obj_set_pos(s_lbl_road, 32, 6);
+    lv_obj_set_width(s_lbl_road, 176);
     lv_label_set_long_mode(s_lbl_road, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_font(s_lbl_road, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_lbl_road, lv_color_hex(0xF3F4F6), 0);
-    lv_label_set_text(s_lbl_road, "Nathan Rd");
+    lv_obj_set_style_text_align(s_lbl_road, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_lbl_road, &font_hk_16, 0);
+    lv_obj_set_style_text_color(s_lbl_road, lv_color_hex(0xFFFFFF), 0);
+    lv_label_set_text(s_lbl_road, "彌敦道");
 
     s_lbl_status = lv_label_create(s_bot_bar);
-    lv_obj_set_pos(s_lbl_status, 154, 46);
-    lv_obj_set_width(s_lbl_status, 80);
-    lv_obj_set_style_text_align(s_lbl_status, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_style_text_font(s_lbl_status, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(s_lbl_status, 32, 27);
+    lv_obj_set_width(s_lbl_status, 176);
+    lv_label_set_long_mode(s_lbl_status, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_align(s_lbl_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_lbl_status, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_status, lv_color_hex(0x9CA3AF), 0);
-    lv_label_set_text(s_lbl_status, "DEMO 13:30");
+    lv_label_set_text(s_lbl_status, "示範 · 剩12分 · 22:53");
 
-    /* Red alert frame (overlay across full 240x284) */
+    /* Red alert frame matching physical R=46 corners */
     s_cam_border = lv_obj_create(s_page_nav);
-    lv_obj_set_size(s_cam_border, LCD_W, LCD_H);
+    lv_obj_set_pos(s_cam_border, 2, 2);
+    lv_obj_set_size(s_cam_border, LCD_W - 4, LCD_H - 4);
     lv_obj_remove_flag(s_cam_border, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_opa(s_cam_border, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(s_cam_border, 46, 0);
     lv_obj_set_style_border_width(s_cam_border, 4, 0);
     lv_obj_set_style_border_color(s_cam_border, lv_color_hex(0xEF4444), 0);
     lv_obj_add_flag(s_cam_border, LV_OBJ_FLAG_HIDDEN);
 
-    /* ==================== PAGE 2: TELEMETRY + BATTERY ==================== */
+    /* ==================== PAGE 2: TELEMETRY + SC77 + BATTERY ==================== */
     s_page_tel = lv_obj_create(scr);
     lv_obj_set_size(s_page_tel, LCD_W, LCD_H);
     style_clean_box(s_page_tel, 0x05070A);
     lv_obj_add_flag(s_page_tel, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *lbl_tel_hdr = lv_label_create(s_page_tel);
-    lv_obj_set_pos(lbl_tel_hdr, 12, 10);
-    lv_obj_set_style_text_font(lbl_tel_hdr, &lv_font_montserrat_14, 0);
+    lv_obj_set_pos(lbl_tel_hdr, 28, 16);
+    lv_obj_set_style_text_font(lbl_tel_hdr, &font_hk_16, 0);
     lv_obj_set_style_text_color(lbl_tel_hdr, lv_color_hex(0x38BDF8), 0);
-    lv_label_set_text(lbl_tel_hdr, "IMU + BATTERY");
+    lv_label_set_text(lbl_tel_hdr, "傾角與電池");
 
     lv_obj_t *btn_back = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_back, 168, 6);
-    lv_obj_set_size(btn_back, 62, 26);
+    lv_obj_set_pos(btn_back, 162, 13);
+    lv_obj_set_size(btn_back, 50, 26);
+    lv_obj_set_style_radius(btn_back, 8, 0);
     lv_obj_set_style_bg_color(btn_back, lv_color_hex(0x1F2937), 0);
     lv_obj_add_event_cb(btn_back, on_back_click, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl_back = lv_label_create(btn_back);
-    lv_obj_set_style_text_font(lbl_back, &lv_font_montserrat_12, 0);
-    lv_label_set_text(lbl_back, "MAP");
+    lv_obj_set_style_text_font(lbl_back, &font_hk_16, 0);
+    lv_label_set_text(lbl_back, "地圖");
     lv_obj_center(lbl_back);
 
-    /* Lean Angle Arc */
+    /* Road line under SC77 front tire contact patch (y = 104) */
+    s_road_line = lv_line_create(s_page_tel);
+    lv_obj_set_style_line_width(s_road_line, 2, 0);
+    lv_obj_set_style_line_color(s_road_line, lv_color_hex(0x374151), 0);
+    lv_line_set_points(s_road_line, s_road_line_pts, 2);
+
+    /* Semi-circular Lean Angle Arc centered at (120, 104), d = 116 -> (62, 46) */
     s_lean_arc = lv_arc_create(s_page_tel);
-    lv_obj_set_size(s_lean_arc, 140, 140);
-    lv_obj_set_pos(s_lean_arc, 50, 36);
+    lv_obj_set_size(s_lean_arc, 116, 116);
+    lv_obj_set_pos(s_lean_arc, 62, 46);
     lv_arc_set_bg_angles(s_lean_arc, 180, 360);
     lv_arc_set_range(s_lean_arc, -45, 45);
     lv_arc_set_mode(s_lean_arc, LV_ARC_MODE_SYMMETRICAL);
     lv_arc_set_value(s_lean_arc, 0);
     lv_obj_remove_style(s_lean_arc, NULL, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(s_lean_arc, 12, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_lean_arc, 10, LV_PART_MAIN);
     lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(0x1F2937), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_lean_arc, 12, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(s_lean_arc, 10, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(0xFACC15), LV_PART_INDICATOR);
     lv_obj_add_event_cb(s_lean_arc, on_lean_click, LV_EVENT_CLICKED, NULL);
 
+    /* Honda CBR1000RR Fireblade SP (SC77) Front-View Sprite (40x56, pivot at tire contact 20,55) */
+    s_moto_img = lv_image_create(s_page_tel);
+    lv_image_set_src(s_moto_img, &moto_icon);
+    lv_obj_set_pos(s_moto_img, 100, 49);
+    lv_image_set_pivot(s_moto_img, 20, 55);
+    lv_image_set_antialias(s_moto_img, true);
+    lv_obj_add_flag(s_moto_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_moto_img, on_lean_click, LV_EVENT_CLICKED, NULL);
+
     s_lbl_lean = lv_label_create(s_page_tel);
-    lv_obj_set_pos(s_lbl_lean, 50, 82);
-    lv_obj_set_width(s_lbl_lean, 140);
+    lv_obj_set_pos(s_lbl_lean, 20, 109);
+    lv_obj_set_width(s_lbl_lean, 200);
     lv_obj_set_style_text_align(s_lbl_lean, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_lbl_lean, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(s_lbl_lean, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0xFFFFFF), 0);
-    lv_label_set_text(s_lbl_lean, "0 deg");
+    lv_label_set_text(s_lbl_lean, "直立 0°");
 
     s_lbl_lean_max = lv_label_create(s_page_tel);
-    lv_obj_set_pos(s_lbl_lean_max, 12, 118);
-    lv_obj_set_width(s_lbl_lean_max, 216);
+    lv_obj_set_pos(s_lbl_lean_max, 18, 128);
+    lv_obj_set_width(s_lbl_lean_max, 204);
     lv_obj_set_style_text_align(s_lbl_lean_max, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_lbl_lean_max, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(s_lbl_lean_max, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_lean_max, lv_color_hex(0x34D399), 0);
-    lv_label_set_text(s_lbl_lean_max, "Max L:0  R:0 (tap rst)");
+    lv_label_set_text(s_lbl_lean_max, "最高 左:0° 右:0° (點重設)");
 
-    /* Battery Panel Card */
+    /* Battery Panel Card (y = 148..218) */
     lv_obj_t *batt_card = lv_obj_create(s_page_tel);
-    lv_obj_set_pos(batt_card, 10, 144);
-    lv_obj_set_size(batt_card, 220, 86);
+    lv_obj_set_pos(batt_card, 14, 148);
+    lv_obj_set_size(batt_card, 212, 70);
     style_clean_box(batt_card, 0x111827);
-    lv_obj_set_style_radius(batt_card, 10, 0);
+    lv_obj_set_style_radius(batt_card, 12, 0);
     lv_obj_set_style_border_width(batt_card, 1, 0);
     lv_obj_set_style_border_color(batt_card, lv_color_hex(0x374151), 0);
 
     s_lbl_tel_batt = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_batt, 12, 10);
-    lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_32, 0);
+    lv_obj_set_pos(s_lbl_tel_batt, 12, 6);
+    lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x4ADE80), 0);
     lv_label_set_text(s_lbl_tel_batt, "--%");
 
     s_lbl_tel_volt = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_volt, 118, 16);
-    lv_obj_set_width(s_lbl_tel_volt, 90);
+    lv_obj_set_pos(s_lbl_tel_volt, 114, 10);
+    lv_obj_set_width(s_lbl_tel_volt, 86);
     lv_obj_set_style_text_align(s_lbl_tel_volt, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_font(s_lbl_tel_volt, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(s_lbl_tel_volt, lv_color_hex(0xF3F4F6), 0);
     lv_label_set_text(s_lbl_tel_volt, "0.00V");
 
     s_lbl_tel_state = lv_label_create(batt_card);
-    lv_obj_set_pos(s_lbl_tel_state, 12, 54);
-    lv_obj_set_width(s_lbl_tel_state, 196);
-    lv_obj_set_style_text_font(s_lbl_tel_state, &lv_font_montserrat_14, 0);
+    lv_obj_set_pos(s_lbl_tel_state, 12, 43);
+    lv_obj_set_width(s_lbl_tel_state, 188);
+    lv_label_set_long_mode(s_lbl_tel_state, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_font(s_lbl_tel_state, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_tel_state, lv_color_hex(0x9CA3AF), 0);
-    lv_label_set_text(s_lbl_tel_state, "AXP2101: Checking...");
+    lv_label_set_text(s_lbl_tel_state, "電池檢測中...");
 
-    /* Bottom Action Buttons (Brightness + Power Off) */
+    /* Bottom Action Buttons safely padded inside x=26..214, y=224..260 */
     lv_obj_t *btn_bri = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_bri, 10, 238);
-    lv_obj_set_size(btn_bri, 112, 36);
+    lv_obj_set_pos(btn_bri, 26, 224);
+    lv_obj_set_size(btn_bri, 89, 36);
+    lv_obj_set_style_radius(btn_bri, 10, 0);
     lv_obj_set_style_bg_color(btn_bri, lv_color_hex(0x1E293B), 0);
     lv_obj_add_event_cb(btn_bri, on_bri_click, LV_EVENT_CLICKED, NULL);
     s_lbl_tel_bri = lv_label_create(btn_bri);
-    lv_obj_set_style_text_font(s_lbl_tel_bri, &lv_font_montserrat_14, 0);
-    lv_label_set_text(s_lbl_tel_bri, "BRI 100%");
+    lv_obj_set_style_text_font(s_lbl_tel_bri, &font_hk_16, 0);
+    lv_label_set_text(s_lbl_tel_bri, "亮度 100%");
     lv_obj_center(s_lbl_tel_bri);
 
     lv_obj_t *btn_pwr = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_pwr, 130, 238);
-    lv_obj_set_size(btn_pwr, 100, 36);
+    lv_obj_set_pos(btn_pwr, 125, 224);
+    lv_obj_set_size(btn_pwr, 89, 36);
+    lv_obj_set_style_radius(btn_pwr, 10, 0);
     lv_obj_set_style_bg_color(btn_pwr, lv_color_hex(0x7F1D1D), 0);
     lv_obj_add_event_cb(btn_pwr, on_pwr_click, LV_EVENT_CLICKED, NULL);
-    s_lbl_tel_lock = lv_label_create(btn_pwr);
-    lv_obj_set_style_text_font(s_lbl_tel_lock, &lv_font_montserrat_14, 0);
-    lv_label_set_text(s_lbl_tel_lock, "PWR OFF");
-    lv_obj_center(s_lbl_tel_lock);
+    s_lbl_tel_pwr = lv_label_create(btn_pwr);
+    lv_obj_set_style_text_font(s_lbl_tel_pwr, &font_hk_16, 0);
+    lv_label_set_text(s_lbl_tel_pwr, "關機");
+    lv_obj_center(s_lbl_tel_pwr);
 }
 
 void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked)
@@ -518,12 +609,12 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
     if (!st) return;
     s_touch_locked = touch_locked;
 
-    /* 1. Distance & Speed */
-    char buf[48];
+    /* 1. Distance & Speed (Traditional Chinese units) */
+    char buf[64];
     if (st->dist_m >= 1000) {
-        snprintf(buf, sizeof(buf), "%.1fkm", (double)st->dist_m / 1000.0);
+        snprintf(buf, sizeof(buf), "%.1f公里", (double)st->dist_m / 1000.0);
     } else {
-        snprintf(buf, sizeof(buf), "%u m", st->dist_m);
+        snprintf(buf, sizeof(buf), "%u 米", st->dist_m);
     }
     lv_label_set_text(s_lbl_dist, buf);
 
@@ -552,19 +643,76 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         lv_label_set_text(s_lbl_batt_top, buf);
     }
 
-    /* 3. Vector Map & Intersections */
+    /* 3. Dynamic Floating Lane Pill (dist <= 250m & lanes >= 2) */
+    uint8_t lc = st->lane_count;
+    if (lc > UI_MAX_LANES_SHOW) lc = UI_MAX_LANES_SHOW;
+    bool lanes_visible = st->nav_active && (lc >= 2) && (st->dist_m <= 250);
+
+    if (lanes_visible) {
+        int slot_w = (lc >= 5) ? 38 : 42;
+        int pad_x = 10;
+        int pill_w = lc * slot_w + pad_x * 2;
+        int start_x = (LCD_W - pill_w) / 2;
+        lv_obj_set_pos(s_float_lane_box, start_x, FLOAT_LANE_Y);
+        lv_obj_set_size(s_float_lane_box, pill_w, FLOAT_LANE_H);
+        lv_obj_remove_flag(s_float_lane_box, LV_OBJ_FLAG_HIDDEN);
+
+        for (int i = 0; i < UI_MAX_LANES_SHOW - 1; i++) {
+            if (i < lc - 1) {
+                int dx = pad_x + (i + 1) * slot_w;
+                s_lane_div_pts[i][0] = (lv_point_precise_t){dx, 7};
+                s_lane_div_pts[i][1] = (lv_point_precise_t){dx, FLOAT_LANE_H - 7};
+                lv_line_set_points(s_lane_dividers[i], s_lane_div_pts[i], 2);
+                lv_obj_remove_flag(s_lane_dividers[i], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_lane_dividers[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
+            if (i < lc) {
+                int cx = pad_x + i * slot_w + slot_w / 2;
+                draw_floating_lane_arrow(i, cx, st->lanes[i]);
+            } else {
+                lv_obj_add_flag(s_lane_lines[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    } else {
+        lv_obj_add_flag(s_float_lane_box, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    int32_t rider_y = lanes_visible ? MAP_RIDER_Y_HIGH : MAP_RIDER_Y_LOW;
+    update_rider_geometry(rider_y);
+
+    /* 4. Vector Map + Unified IMU/GPS Heading Rotation around (120, rider_y) */
     static const float px_per_m[3] = {1.15f, 0.72f, 0.42f};
-    static const char *zoom_txt[3] = {"100m", "200m", "500m"};
+    static const char *zoom_txt[3] = {"100米", "200米", "500米"};
     float scale = px_per_m[s_zoom_idx % 3];
     lv_label_set_text(s_lbl_zoom, zoom_txt[s_zoom_idx % 3]);
 
+    float h_rad = st->fused_heading_deg * ((float)M_PI / 180.0f);
+    float cos_h = cosf(h_rad);
+    float sin_h = sinf(h_rad);
+
+    /* Rotate Compass Needle at (28, 18) */
+    float n_dx = -sin_h * 9.0f;
+    float n_dy = -cos_h * 9.0f;
+    s_compass_n_pts[0] = (lv_point_precise_t){28, 18};
+    s_compass_n_pts[1] = (lv_point_precise_t){28 + (int32_t)lroundf(n_dx), 18 + (int32_t)lroundf(n_dy)};
+    s_compass_s_pts[0] = (lv_point_precise_t){28, 18};
+    s_compass_s_pts[1] = (lv_point_precise_t){28 - (int32_t)lroundf(n_dx), 18 - (int32_t)lroundf(n_dy)};
+    lv_line_set_points(s_compass_n_line, s_compass_n_pts, 2);
+    lv_line_set_points(s_compass_s_line, s_compass_s_pts, 2);
+
+    /* Transform North-Up (east_m, north_m) route points into Heading-Up pixels */
     uint8_t pt_cnt = st->point_count;
     if (pt_cnt > NAV_MAX_ROUTE_PTS) pt_cnt = NAV_MAX_ROUTE_PTS;
     for (uint8_t i = 0; i < pt_cnt; i++) {
-        int32_t sx = MAP_RIDER_X + (int32_t)lroundf((float)st->pts[i][0] * scale);
-        int32_t sy = MAP_RIDER_Y - (int32_t)lroundf((float)st->pts[i][1] * scale);
-        s_route_pts[i].x = sx;
-        s_route_pts[i].y = sy;
+        float east = (float)st->pts[i][0];
+        float north = (float)st->pts[i][1];
+        float rx = east * cos_h - north * sin_h;
+        float ry = east * sin_h + north * cos_h;
+        s_route_pts[i].x = MAP_RIDER_X + (int32_t)lroundf(rx * scale);
+        s_route_pts[i].y = rider_y - (int32_t)lroundf(ry * scale);
     }
     if (pt_cnt >= 2) {
         lv_line_set_points(s_route_glow, s_route_pts, pt_cnt);
@@ -576,16 +724,23 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         lv_obj_add_flag(s_route_core, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* Pivot intersection at route pt[1] (or ahead of rider) */
+    /* Pivot intersection at route pt[1] (or roundabout center when TURN_ROUNDABOUT) */
     int32_t piv_x = MAP_RIDER_X;
-    int32_t piv_y = (pt_cnt >= 2) ? s_route_pts[1].y : (MAP_RIDER_Y - 56);
-    if (pt_cnt >= 2) piv_x = s_route_pts[1].x;
+    int32_t piv_y = rider_y - 56;
+    if (st->turn_icon == TURN_ROUNDABOUT && pt_cnt >= 8) {
+        piv_x = (s_route_pts[1].x + s_route_pts[pt_cnt - 2].x) / 2;
+        piv_y = (s_route_pts[1].y + s_route_pts[pt_cnt - 2].y) / 2;
+    } else if (pt_cnt >= 2) {
+        piv_x = s_route_pts[1].x;
+        piv_y = s_route_pts[1].y;
+    }
 
     for (int i = 0; i < UI_MAX_BRANCHES; i++) {
         if (i < st->branch_count) {
-            float rad = ((float)st->branch_bearings[i]) * ((float)M_PI / 180.0f);
-            int32_t bx = piv_x + (int32_t)lroundf(sinf(rad) * 110.0f);
-            int32_t by = piv_y - (int32_t)lroundf(cosf(rad) * 110.0f);
+            float rel_deg = (float)st->branch_bearings[i] - st->fused_heading_deg;
+            float rad = rel_deg * ((float)M_PI / 180.0f);
+            int32_t bx = piv_x + (int32_t)lroundf(sinf(rad) * 140.0f);
+            int32_t by = piv_y - (int32_t)lroundf(cosf(rad) * 140.0f);
             s_branch_pts[i][0] = (lv_point_precise_t){piv_x, piv_y};
             s_branch_pts[i][1] = (lv_point_precise_t){bx, by};
             lv_line_set_points(s_branch_lines[i], s_branch_pts[i], 2);
@@ -604,7 +759,7 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
 
     /* Speed Camera Alert */
     if (st->cam_alert) {
-        snprintf(buf, sizeof(buf), "CAM %u", st->cam_limit_kmh);
+        snprintf(buf, sizeof(buf), "快相 %u", st->cam_limit_kmh);
         lv_label_set_text(s_lbl_cam, buf);
         lv_obj_remove_flag(s_cam_badge, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_cam_border, LV_OBJ_FLAG_HIDDEN);
@@ -613,58 +768,41 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         lv_obj_add_flag(s_cam_border, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* 4. Lane Guidance Bar */
-    uint8_t lc = st->lane_count;
-    if (lc > UI_MAX_LANES_SHOW) lc = UI_MAX_LANES_SHOW;
-    if (lc > 0) {
-        int gap = 6;
-        int pill_w = (lc <= 4) ? 44 : 33;
-        int total_w = lc * pill_w + (lc - 1) * gap;
-        int start_x = (LCD_W - total_w) / 2;
-        for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
-            if (i < lc) {
-                lv_obj_set_size(s_lane_pills[i], pill_w, 32);
-                lv_obj_set_pos(s_lane_pills[i], start_x + i * (pill_w + gap), 6);
-                draw_lane_glyphs(i, st->lanes[i], pill_w);
-                lv_obj_remove_flag(s_lane_pills[i], LV_OBJ_FLAG_HIDDEN);
-            } else {
-                lv_obj_add_flag(s_lane_pills[i], LV_OBJ_FLAG_HIDDEN);
-            }
-        }
+    /* 5. Clean Centered Bottom Bar */
+    lv_label_set_text(s_lbl_road, st->road_name[0] ? st->road_name : "準備出發");
+    const char *mode_tag = touch_locked ? "鎖定" : (st->ble_connected ? "藍牙" : "示範");
+    if (st->nav_active) {
+        snprintf(buf, sizeof(buf), "%s · 剩%u分 · %02u:%02u", mode_tag, st->eta_min, st->hour, st->minute);
     } else {
-        for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
-            lv_obj_add_flag(s_lane_pills[i], LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-
-    lv_label_set_text(s_lbl_road, st->road_name[0] ? st->road_name : "Ready");
-    const char *mode_tag = st->ble_connected ? "BLE" : "DEMO";
-    if (touch_locked) {
-        snprintf(buf, sizeof(buf), "LCK %02u:%02u", st->hour, st->minute);
-    } else {
-        snprintf(buf, sizeof(buf), "%s %02u:%02u", mode_tag, st->hour, st->minute);
+        snprintf(buf, sizeof(buf), "%s · 待命中 · %02u:%02u", mode_tag, st->hour, st->minute);
     }
     lv_label_set_text(s_lbl_status, buf);
 
-    /* 5. Telemetry & Battery Page */
+    /* 6. Telemetry Page: CBR1000RR SC77 + Lean Arc + Battery */
     int lean_i = (int)lroundf(st->imu.lean_deg);
     if (lean_i < -45) lean_i = -45;
     if (lean_i > 45) lean_i = 45;
     lv_arc_set_value(s_lean_arc, lean_i);
 
+    int abs_lean = lean_i < 0 ? -lean_i : lean_i;
+    uint32_t arc_col = (abs_lean >= 38) ? 0xEF4444 : (abs_lean >= 30) ? 0xFB923C : 0xFACC15;
+    lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(arc_col), LV_PART_INDICATOR);
+
+    lv_image_set_rotation(s_moto_img, lean_i * 10);
+
     if (!st->imu.ok) {
-        lv_label_set_text(s_lbl_lean, "IMU --");
+        lv_label_set_text(s_lbl_lean, "IMU 未就緒");
     } else if (lean_i < 0) {
-        snprintf(buf, sizeof(buf), "L %d deg", -lean_i);
+        snprintf(buf, sizeof(buf), "左傾 %d°", -lean_i);
         lv_label_set_text(s_lbl_lean, buf);
     } else if (lean_i > 0) {
-        snprintf(buf, sizeof(buf), "R %d deg", lean_i);
+        snprintf(buf, sizeof(buf), "右傾 %d°", lean_i);
         lv_label_set_text(s_lbl_lean, buf);
     } else {
-        lv_label_set_text(s_lbl_lean, "0 deg");
+        lv_label_set_text(s_lbl_lean, "直立 0°");
     }
 
-    snprintf(buf, sizeof(buf), "Max L:%d  R:%d (tap rst)",
+    snprintf(buf, sizeof(buf), "最高 左:%d° 右:%d° (點重設)",
              (int)lroundf(st->imu.max_left_deg),
              (int)lroundf(st->imu.max_right_deg));
     lv_label_set_text(s_lbl_lean_max, buf);
@@ -672,13 +810,13 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
     if (!st->pmu.ok) {
         lv_label_set_text(s_lbl_tel_batt, "--%");
         lv_label_set_text(s_lbl_tel_volt, "0.00V");
-        lv_label_set_text(s_lbl_tel_state, "AXP2101 offline");
+        lv_label_set_text(s_lbl_tel_state, "PMU 離線");
     } else if (!st->pmu.bat_present) {
         lv_label_set_text(s_lbl_tel_batt, "USB");
         lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
         snprintf(buf, sizeof(buf), "%.2fV", (double)st->pmu.vbus_mv / 1000.0);
         lv_label_set_text(s_lbl_tel_volt, buf);
-        lv_label_set_text(s_lbl_tel_state, "No LiPo battery connected");
+        lv_label_set_text(s_lbl_tel_state, "未接鋰電池 (純 USB)");
     } else {
         snprintf(buf, sizeof(buf), "%u%%", st->pmu.percent);
         lv_label_set_text(s_lbl_tel_batt, buf);
@@ -690,15 +828,15 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         lv_label_set_text(s_lbl_tel_volt, buf);
 
         if (st->pmu.charge_done) {
-            lv_label_set_text(s_lbl_tel_state, "Battery Full (USB)");
+            lv_label_set_text(s_lbl_tel_state, "已充滿 (USB)");
         } else if (st->pmu.is_charging) {
-            lv_label_set_text(s_lbl_tel_state, "Charging (300mA LiPo)");
+            lv_label_set_text(s_lbl_tel_state, "充電中 (300mA LiPo)");
         } else {
-            lv_label_set_text(s_lbl_tel_state, "Discharging on Battery");
+            lv_label_set_text(s_lbl_tel_state, "電池供電中");
         }
     }
 
-    snprintf(buf, sizeof(buf), "BRI %u%%", brightness_pct);
+    snprintf(buf, sizeof(buf), "亮度 %u%%", brightness_pct);
     lv_label_set_text(s_lbl_tel_bri, buf);
 }
 

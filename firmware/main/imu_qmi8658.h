@@ -14,6 +14,7 @@ typedef struct {
     float lean_deg;      /* negative = left lean, positive = right lean */
     float max_left_deg;  /* positive magnitude */
     float max_right_deg; /* positive magnitude */
+    float yaw_rate_dps;  /* world-vertical projected CW turn rate (deg/s) */
     bool is_moving;
 } imu_telemetry_t;
 
