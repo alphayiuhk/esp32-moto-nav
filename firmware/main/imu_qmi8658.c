@@ -10,6 +10,7 @@
 #define QMI8658_REG_CTRL1    0x02
 #define QMI8658_REG_CTRL2    0x03
 #define QMI8658_REG_CTRL3    0x04
+#define QMI8658_REG_CTRL5    0x06
 #define QMI8658_REG_CTRL7    0x08
 #define QMI8658_REG_AX_L     0x35
 
@@ -22,10 +23,23 @@
 
 #define DEG2RAD              ((float)M_PI / 180.0f)
 #define RAD2DEG              (180.0f / (float)M_PI)
+#define LEAN_SUSTAIN_SAMPLES 12
 
 static const char *TAG = "imu_qmi8658";
 static i2c_master_dev_handle_t s_dev = NULL;
 static bool s_ready = false;
+
+/* Motorcycle vibration de-noise stages (median-3 -> IIR LPF -> slew/deadband -> sustained max) */
+static bool s_med_init = false;
+static uint8_t s_med_idx = 0;
+static float s_acc_hist[3][3];
+static float s_gyr_hist[3][3];
+static float s_acc_lpf[3] = {1.0f, 0.0f, 0.0f};
+static float s_gyr_lpf[3] = {0.0f, 0.0f, 0.0f};
+static float s_lean_filt = 0.0f;
+static float s_lean_win[LEAN_SUSTAIN_SAMPLES];
+static uint8_t s_lean_win_idx = 0;
+static uint8_t s_lean_win_cnt = 0;
 
 /* 6-DOF Mahony Quaternion AHRS state (Body -> World) */
 static float s_q[4] = {1.0f, 0.0f, 0.0f, 0.0f};
@@ -47,6 +61,14 @@ static float s_max_right = 0.0f;
 static float s_saved_max_l = 0.0f;
 static float s_saved_max_r = 0.0f;
 static uint32_t s_last_nvs_save_ms = 0;
+
+static float median3f(float a, float b, float c)
+{
+    if (a > b) { float t = a; a = b; b = t; }
+    if (b > c) { float t = b; b = c; c = t; }
+    if (a > b) { b = a; }
+    return b;
+}
 
 static bool normalize3(float v[3])
 {
@@ -216,11 +238,23 @@ esp_err_t imu_qmi8658_init(i2c_master_bus_handle_t bus)
     write_reg(QMI8658_REG_CTRL2, 0x15);
     /* CTRL3: +/-512dps (gFS=101 -> 0x50) + ~250Hz ODR (0x05) */
     write_reg(QMI8658_REG_CTRL3, 0x55);
+    /* CTRL5: enable on-chip Accel + Gyro LPF_MODE_0 (2.66% of 250Hz ODR ~= 6.65Hz) */
+    write_reg(QMI8658_REG_CTRL5, 0x11);
     /* CTRL7: enable accel + gyro */
     write_reg(QMI8658_REG_CTRL7, 0x03);
 
     s_ready = true;
     s_ahrs_init = false;
+    s_med_init = false;
+    s_med_idx = 0;
+    memset(s_acc_hist, 0, sizeof(s_acc_hist));
+    memset(s_gyr_hist, 0, sizeof(s_gyr_hist));
+    s_acc_lpf[0] = 1.0f; s_acc_lpf[1] = 0.0f; s_acc_lpf[2] = 0.0f;
+    s_gyr_lpf[0] = 0.0f; s_gyr_lpf[1] = 0.0f; s_gyr_lpf[2] = 0.0f;
+    s_lean_filt = 0.0f;
+    memset(s_lean_win, 0, sizeof(s_lean_win));
+    s_lean_win_idx = 0;
+    s_lean_win_cnt = 0;
     s_q[0] = 1.0f; s_q[1] = 0.0f; s_q[2] = 0.0f; s_q[3] = 0.0f;
     s_err_int[0] = 0.0f; s_err_int[1] = 0.0f; s_err_int[2] = 0.0f;
     s_gyro_bias[0] = 0.0f; s_gyro_bias[1] = 0.0f; s_gyro_bias[2] = 0.0f;
@@ -264,16 +298,46 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed
     int16_t gz_r = (int16_t)((raw[11] << 8) | raw[10]);
 
     /* +/-4g -> 8192 LSB/g; +/-512dps -> 64 LSB/dps */
-    float ax = (float)ax_r / 8192.0f;
-    float ay = (float)ay_r / 8192.0f;
-    float az = (float)az_r / 8192.0f;
-    float gx = (float)gx_r / 64.0f;
-    float gy = (float)gy_r / 64.0f;
-    float gz = (float)gz_r / 64.0f;
+    float raw_acc[3] = {(float)ax_r / 8192.0f, (float)ay_r / 8192.0f, (float)az_r / 8192.0f};
+    float raw_gyr[3] = {(float)gx_r / 64.0f, (float)gy_r / 64.0f, (float)gz_r / 64.0f};
+    for (int i = 0; i < 3; i++) {
+        if (raw_gyr[i] > 250.0f) raw_gyr[i] = 250.0f;
+        if (raw_gyr[i] < -250.0f) raw_gyr[i] = -250.0f;
+    }
 
     if (dt_sec <= 0.0f || dt_sec > 0.25f) {
         dt_sec = 0.02f;
     }
+
+    /* Stage 1 & 2 De-noise: 3-sample median spike rejection + 1st-order IIR LPF */
+    if (!s_med_init) {
+        for (int s = 0; s < 3; s++) {
+            for (int c = 0; c < 3; c++) {
+                s_acc_hist[c][s] = raw_acc[c];
+                s_gyr_hist[c][s] = raw_gyr[c];
+            }
+        }
+        memcpy(s_acc_lpf, raw_acc, sizeof(s_acc_lpf));
+        memcpy(s_gyr_lpf, raw_gyr, sizeof(s_gyr_lpf));
+        s_med_init = true;
+    } else {
+        for (int c = 0; c < 3; c++) {
+            s_acc_hist[c][s_med_idx] = raw_acc[c];
+            s_gyr_hist[c][s_med_idx] = raw_gyr[c];
+            float am = median3f(s_acc_hist[c][0], s_acc_hist[c][1], s_acc_hist[c][2]);
+            float gm = median3f(s_gyr_hist[c][0], s_gyr_hist[c][1], s_gyr_hist[c][2]);
+            s_acc_lpf[c] += 0.25f * (am - s_acc_lpf[c]);
+            s_gyr_lpf[c] += 0.40f * (gm - s_gyr_lpf[c]);
+        }
+        s_med_idx = (uint8_t)((s_med_idx + 1) % 3);
+    }
+
+    float ax = s_acc_lpf[0];
+    float ay = s_acc_lpf[1];
+    float az = s_acc_lpf[2];
+    float gx = s_gyr_lpf[0];
+    float gy = s_gyr_lpf[1];
+    float gz = s_gyr_lpf[2];
 
     float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
     float gyro_mag = fabsf(gx) + fabsf(gy) + fabsf(gz);
@@ -326,13 +390,13 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed
     float v_mps = (gps_speed_kmh > 3.0f) ? (gps_speed_kmh / 3.6f) : 0.0f;
     float centripetal_g = (v_mps * (abs_yaw * DEG2RAD)) / 9.80665f;
 
-    float kp = 1.2f;
-    float ki = 0.05f;
-    if (acc_mag < 0.25f || g_dev > 0.16f || abs_yaw > 10.0f || centripetal_g > 0.12f) {
+    float kp = 0.85f;
+    float ki = 0.04f;
+    if (acc_mag < 0.35f || acc_mag > 2.5f || g_dev > 0.16f || abs_yaw > 10.0f || centripetal_g > 0.12f) {
         kp = 0.0f;
         ki = 0.0f;
     } else if (g_dev > 0.07f || abs_yaw > 4.0f || centripetal_g > 0.05f) {
-        kp = 0.15f;
+        kp = 0.12f;
         ki = 0.0f;
     }
 
@@ -400,16 +464,42 @@ esp_err_t imu_qmi8658_update(imu_telemetry_t *out, float dt_sec, float gps_speed
     float v_up  = vx * s_u0[0] + vy * s_u0[1] + vz * s_u0[2];
     float v_fwd = vx * s_f0[0] + vy * s_f0[1] + vz * s_f0[2];
 
-    s_lean_deg = atan2f(v_lat, sqrtf(v_up * v_up + v_fwd * v_fwd)) * RAD2DEG;
-    if (s_lean_deg > 60.0f) s_lean_deg = 60.0f;
-    if (s_lean_deg < -60.0f) s_lean_deg = -60.0f;
+    float raw_lean = atan2f(v_lat, sqrtf(v_up * v_up + v_fwd * v_fwd)) * RAD2DEG;
+    if (raw_lean > 60.0f) raw_lean = 60.0f;
+    if (raw_lean < -60.0f) raw_lean = -60.0f;
+
+    /* Stage 3 De-noise: Slew-rate limit + post-EMA + 1.5 deg upright deadband */
+    float max_step = 95.0f * dt_sec;
+    float delta = raw_lean - s_lean_filt;
+    if (delta > max_step) delta = max_step;
+    if (delta < -max_step) delta = -max_step;
+    float slewed = s_lean_filt + delta;
+    s_lean_filt += 0.22f * (slewed - s_lean_filt);
+    s_lean_deg = (fabsf(s_lean_filt) < 1.5f) ? 0.0f : s_lean_filt;
 
     s_pitch_deg = atan2f(v_fwd, sqrtf(v_up * v_up + v_lat * v_lat)) * RAD2DEG;
 
-    if (s_lean_deg < 0.0f && (-s_lean_deg) > s_max_left) {
-        s_max_left = -s_lean_deg;
-    } else if (s_lean_deg > 0.0f && s_lean_deg > s_max_right) {
-        s_max_right = s_lean_deg;
+    /* Stage 4 De-noise: Sustained ~240ms window check before locking new Max L/R record */
+    s_lean_win[s_lean_win_idx] = s_lean_filt;
+    s_lean_win_idx = (uint8_t)((s_lean_win_idx + 1) % LEAN_SUSTAIN_SAMPLES);
+    if (s_lean_win_cnt < LEAN_SUSTAIN_SAMPLES) {
+        s_lean_win_cnt++;
+    }
+    if (s_lean_win_cnt == LEAN_SUSTAIN_SAMPLES) {
+        float sustain_l = 90.0f;
+        float sustain_r = 90.0f;
+        for (int i = 0; i < LEAN_SUSTAIN_SAMPLES; i++) {
+            float l_val = -s_lean_win[i];
+            float r_val = s_lean_win[i];
+            if (l_val < sustain_l) sustain_l = l_val;
+            if (r_val < sustain_r) sustain_r = r_val;
+        }
+        if (sustain_l > s_max_left) {
+            s_max_left = sustain_l;
+        }
+        if (sustain_r > s_max_right) {
+            s_max_right = sustain_r;
+        }
     }
 
     /* Persist new max lean records to NVS (throttled every >= 2s for flash endurance) */
@@ -437,6 +527,9 @@ void imu_qmi8658_reset_max(void)
 {
     s_max_left = 0.0f;
     s_max_right = 0.0f;
+    memset(s_lean_win, 0, sizeof(s_lean_win));
+    s_lean_win_idx = 0;
+    s_lean_win_cnt = 0;
     nvs_save_max();
     ESP_LOGI(TAG, "Max lean records reset (NVS)");
 }
@@ -447,8 +540,12 @@ void imu_qmi8658_zero_lean(void)
     s_zero_g[1] = s_est_g[1];
     s_zero_g[2] = s_est_g[2];
     rebuild_zero_basis();
+    s_lean_filt = 0.0f;
     s_lean_deg = 0.0f;
     s_pitch_deg = 0.0f;
+    memset(s_lean_win, 0, sizeof(s_lean_win));
+    s_lean_win_idx = 0;
+    s_lean_win_cnt = 0;
     nvs_save_zero();
     ESP_LOGI(TAG, "IMU 3D zeroed: g0=[%.3f,%.3f,%.3f] (NVS)",
              s_zero_g[0], s_zero_g[1], s_zero_g[2]);

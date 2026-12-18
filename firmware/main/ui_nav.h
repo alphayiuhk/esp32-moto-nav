@@ -20,6 +20,7 @@ typedef enum {
     UI_ACTION_TOGGLE_PAGE,
     UI_ACTION_RESET_MAX_LEAN,
     UI_ACTION_ZERO_IMU,
+    UI_ACTION_TOGGLE_THEME,
     UI_ACTION_POWER_OFF,
 } ui_action_t;
 
@@ -36,7 +37,7 @@ void ui_nav_init(void);
 /**
  * @brief Refresh UI from current navigation + battery + IMU snapshot (under bsp_display_lock).
  */
-void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked);
+void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked, bool light_mode);
 
 /**
  * @brief Switch active page (NAV <-> TELEMETRY).

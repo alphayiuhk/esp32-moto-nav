@@ -40,6 +40,7 @@ static lv_obj_t *s_turn_line = NULL;
 static lv_point_precise_t s_turn_pts[6];
 static lv_obj_t *s_lbl_dist = NULL;
 static lv_obj_t *s_lbl_speed = NULL;
+static lv_obj_t *s_lbl_kmh = NULL;
 static lv_obj_t *s_lbl_batt_top = NULL;
 
 /* Nav Middle Map (y = 60..232, height = 172px) */
@@ -53,10 +54,13 @@ static lv_obj_t *s_route_core = NULL;
 static lv_point_precise_t s_route_pts[NAV_MAX_ROUTE_PTS];
 static lv_obj_t *s_rider_tri = NULL;
 static lv_point_precise_t s_rider_pts[4];
+static lv_obj_t *s_comp_bg = NULL;
 static lv_obj_t *s_compass_n_line = NULL;
 static lv_obj_t *s_compass_s_line = NULL;
 static lv_point_precise_t s_compass_n_pts[2];
 static lv_point_precise_t s_compass_s_pts[2];
+static lv_obj_t *s_lbl_n = NULL;
+static lv_obj_t *s_zoom_pill = NULL;
 static lv_obj_t *s_lbl_zoom = NULL;
 static lv_obj_t *s_cam_badge = NULL;
 static lv_obj_t *s_lbl_cam = NULL;
@@ -84,8 +88,12 @@ static lv_obj_t *s_moto_img = NULL;
 static lv_obj_t *s_lbl_lean_max_l = NULL;
 static lv_obj_t *s_lbl_lean = NULL;
 static lv_obj_t *s_lbl_lean_max_r = NULL;
+static lv_obj_t *s_btn_batt = NULL;
 static lv_obj_t *s_lbl_tel_batt = NULL;
 static lv_obj_t *s_lbl_tel_volt = NULL;
+static lv_obj_t *s_btn_theme = NULL;
+static lv_obj_t *s_lbl_tel_theme = NULL;
+static lv_obj_t *s_btn_bri = NULL;
 static lv_obj_t *s_lbl_tel_bri = NULL;
 static uint64_t s_zero_toast_until_ms = 0;
 
@@ -101,8 +109,82 @@ static void on_map_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_Z
 static void on_bot_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_PAGE); }
 static void on_lean_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_RESET_MAX_LEAN); }
 static void on_lean_long_press(lv_event_t *e) { (void)e; post_action(UI_ACTION_ZERO_IMU); }
+static void on_theme_toggle(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_THEME); }
 static void on_bri_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_CYCLE_BRIGHTNESS); }
 static void on_back_click(lv_event_t *e) { (void)e; post_action(UI_ACTION_TOGGLE_PAGE); }
+
+static void apply_theme(bool light)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_color_t map_bg = lv_color_hex(light ? 0xF1F5F9 : 0x000000);
+    lv_color_t bar_bg = lv_color_hex(light ? 0xFFFFFF : 0x0B0F14);
+    lv_color_t bar_bd = lv_color_hex(light ? 0xCBD5E1 : 0x1F2937);
+    lv_color_t pri_tx = lv_color_hex(light ? 0x0F172A : 0xFFFFFF);
+    lv_color_t sec_tx = lv_color_hex(light ? 0x475569 : 0x9CA3AF);
+    lv_color_t road_col = lv_color_hex(light ? 0x94A3B8 : 0x374151);
+
+    lv_obj_set_style_bg_color(scr, map_bg, 0);
+    lv_obj_set_style_bg_color(s_page_nav, map_bg, 0);
+    lv_obj_set_style_bg_color(s_map_cont, map_bg, 0);
+
+    lv_obj_set_style_bg_color(s_top_bar, bar_bg, 0);
+    lv_obj_set_style_border_color(s_top_bar, bar_bd, 0);
+    lv_obj_set_style_line_color(s_turn_line, lv_color_hex(light ? 0x16A34A : 0x22C55E), 0);
+    lv_obj_set_style_text_color(s_lbl_dist, pri_tx, 0);
+    lv_obj_set_style_text_color(s_lbl_speed, lv_color_hex(light ? 0x0284C7 : 0x38BDF8), 0);
+    lv_obj_set_style_text_color(s_lbl_kmh, sec_tx, 0);
+
+    lv_obj_set_style_border_color(s_ring_circle, lv_color_hex(light ? 0xCBD5E1 : 0x1E293B), 0);
+    lv_obj_set_style_bg_color(s_roundabout_circle, map_bg, 0);
+    lv_obj_set_style_border_color(s_roundabout_circle, road_col, 0);
+    for (int i = 0; i < UI_MAX_BRANCHES; i++) {
+        lv_obj_set_style_line_color(s_branch_lines[i], road_col, 0);
+    }
+    lv_obj_set_style_line_color(s_route_glow, lv_color_hex(light ? 0x15803D : 0x16A34A), 0);
+    lv_obj_set_style_line_color(s_route_core, lv_color_hex(light ? 0x4ADE80 : 0x86EFAC), 0);
+    lv_obj_set_style_line_color(s_rider_tri, lv_color_hex(light ? 0xEA580C : 0xFACC15), 0);
+
+    lv_obj_set_style_bg_color(s_comp_bg, lv_color_hex(light ? 0xFFFFFF : 0x111827), 0);
+    lv_obj_set_style_border_color(s_comp_bg, bar_bd, 0);
+    lv_obj_set_style_line_color(s_compass_s_line, sec_tx, 0);
+    lv_obj_set_style_text_color(s_lbl_n, sec_tx, 0);
+
+    lv_obj_set_style_bg_color(s_zoom_pill, lv_color_hex(light ? 0xFFFFFF : 0x111827), 0);
+    lv_obj_set_style_border_color(s_zoom_pill, bar_bd, 0);
+    lv_obj_set_style_text_color(s_lbl_zoom, lv_color_hex(light ? 0x1E293B : 0xD1D5DB), 0);
+
+    lv_obj_set_style_bg_color(s_float_lane_box, lv_color_hex(light ? 0xFFFFFF : 0x0F172A), 0);
+    lv_obj_set_style_border_color(s_float_lane_box, lv_color_hex(light ? 0xCBD5E1 : 0x334155), 0);
+    for (int i = 0; i < UI_MAX_LANES_SHOW - 1; i++) {
+        lv_obj_set_style_line_color(s_lane_dividers[i], lv_color_hex(light ? 0xCBD5E1 : 0x1E293B), 0);
+    }
+
+    lv_obj_set_style_bg_color(s_bot_bar, bar_bg, 0);
+    lv_obj_set_style_border_color(s_bot_bar, bar_bd, 0);
+    lv_obj_set_style_text_color(s_lbl_road, pri_tx, 0);
+    lv_obj_set_style_text_color(s_lbl_status, sec_tx, 0);
+
+    /* Page 2: SC77 Telemetry + Bottom Pills */
+    lv_obj_set_style_bg_color(s_page_tel, lv_color_hex(light ? 0xF8FAFC : 0x05070A), 0);
+    lv_obj_set_style_line_color(s_road_line, lv_color_hex(light ? 0xCBD5E1 : 0x374151), 0);
+    lv_obj_set_style_line_color(s_tick_line, sec_tx, 0);
+    lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(light ? 0xCBD5E1 : 0x1F2937), LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_lbl_lean_max_l, lv_color_hex(light ? 0x059669 : 0x34D399), 0);
+    lv_obj_set_style_text_color(s_lbl_lean_max_r, lv_color_hex(light ? 0x059669 : 0x34D399), 0);
+
+    lv_obj_set_style_bg_color(s_btn_batt, lv_color_hex(light ? 0xFFFFFF : 0x111827), 0);
+    lv_obj_set_style_border_color(s_btn_batt, bar_bd, 0);
+    lv_obj_set_style_text_color(s_lbl_tel_volt, sec_tx, 0);
+
+    lv_obj_set_style_bg_color(s_btn_theme, lv_color_hex(light ? 0xFEF3C7 : 0x1E293B), 0);
+    lv_obj_set_style_border_color(s_btn_theme, lv_color_hex(light ? 0xF59E0B : 0x334155), 0);
+    lv_obj_set_style_text_color(s_lbl_tel_theme, lv_color_hex(light ? 0x92400E : 0xE2E8F0), 0);
+    lv_label_set_text(s_lbl_tel_theme, light ? "日間" : "夜間");
+
+    lv_obj_set_style_bg_color(s_btn_bri, lv_color_hex(light ? 0xFFFFFF : 0x1E293B), 0);
+    lv_obj_set_style_border_color(s_btn_bri, lv_color_hex(light ? 0xCBD5E1 : 0x334155), 0);
+    lv_obj_set_style_text_color(s_lbl_tel_bri, pri_tx, 0);
+}
 
 static void style_clean_box(lv_obj_t *obj, uint32_t bg_hex)
 {
@@ -179,10 +261,11 @@ static void update_turn_arrow(uint8_t turn_icon)
     lv_line_set_points(s_turn_line, s_turn_pts, cnt);
 }
 
-static void draw_floating_lane_arrow(int idx, int cx, uint8_t lane_mask)
+static void draw_floating_lane_arrow(int idx, int cx, uint8_t lane_mask, bool light)
 {
     bool valid = (lane_mask & LANE_VALID_BIT) != 0;
-    lv_color_t fg = valid ? lv_color_hex(0x22C55E) : lv_color_hex(0x4B5563);
+    lv_color_t fg = valid ? lv_color_hex(light ? 0x16A34A : 0x22C55E)
+                          : lv_color_hex(light ? 0x94A3B8 : 0x4B5563);
     int sw = valid ? 4 : 3;
     int cy = FLOAT_LANE_H / 2; /* 21 */
     int cnt = 5;
@@ -318,14 +401,14 @@ void ui_nav_init(void)
     update_rider_geometry(MAP_RIDER_Y_LOW);
 
     /* North Compass (top-left of map: center at 28, 18 inside map_cont) */
-    lv_obj_t *comp_bg = lv_obj_create(s_map_cont);
-    lv_obj_set_size(comp_bg, 26, 26);
-    lv_obj_set_pos(comp_bg, 15, 5);
-    style_clean_box(comp_bg, 0x111827);
-    lv_obj_set_style_radius(comp_bg, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(comp_bg, 1, 0);
-    lv_obj_set_style_border_color(comp_bg, lv_color_hex(0x374151), 0);
-    lv_obj_remove_flag(comp_bg, LV_OBJ_FLAG_CLICKABLE);
+    s_comp_bg = lv_obj_create(s_map_cont);
+    lv_obj_set_size(s_comp_bg, 26, 26);
+    lv_obj_set_pos(s_comp_bg, 15, 5);
+    style_clean_box(s_comp_bg, 0x111827);
+    lv_obj_set_style_radius(s_comp_bg, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(s_comp_bg, 1, 0);
+    lv_obj_set_style_border_color(s_comp_bg, lv_color_hex(0x374151), 0);
+    lv_obj_remove_flag(s_comp_bg, LV_OBJ_FLAG_CLICKABLE);
 
     s_compass_s_line = lv_line_create(s_map_cont);
     lv_obj_set_style_line_width(s_compass_s_line, 3, 0);
@@ -337,24 +420,24 @@ void ui_nav_init(void)
     lv_obj_set_style_line_color(s_compass_n_line, lv_color_hex(0xEF4444), 0);
     lv_obj_set_style_line_rounded(s_compass_n_line, true, 0);
 
-    lv_obj_t *lbl_n = lv_label_create(s_map_cont);
-    lv_obj_set_pos(lbl_n, 18, 32);
-    lv_obj_set_width(lbl_n, 20);
-    lv_obj_set_style_text_align(lbl_n, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(lbl_n, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(lbl_n, lv_color_hex(0x9CA3AF), 0);
-    lv_label_set_text(lbl_n, "N");
+    s_lbl_n = lv_label_create(s_map_cont);
+    lv_obj_set_pos(s_lbl_n, 18, 32);
+    lv_obj_set_width(s_lbl_n, 20);
+    lv_obj_set_style_text_align(s_lbl_n, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_lbl_n, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_lbl_n, lv_color_hex(0x9CA3AF), 0);
+    lv_label_set_text(s_lbl_n, "N");
 
     /* Zoom Pill neatly under North Compass (x=12..58, y=50..72 inside map_cont) */
-    lv_obj_t *zoom_pill = lv_obj_create(s_map_cont);
-    lv_obj_set_size(zoom_pill, 46, 22);
-    lv_obj_set_pos(zoom_pill, 12, 50);
-    style_clean_box(zoom_pill, 0x111827);
-    lv_obj_set_style_radius(zoom_pill, 5, 0);
-    lv_obj_set_style_border_width(zoom_pill, 1, 0);
-    lv_obj_set_style_border_color(zoom_pill, lv_color_hex(0x374151), 0);
-    lv_obj_remove_flag(zoom_pill, LV_OBJ_FLAG_CLICKABLE);
-    s_lbl_zoom = lv_label_create(zoom_pill);
+    s_zoom_pill = lv_obj_create(s_map_cont);
+    lv_obj_set_size(s_zoom_pill, 46, 22);
+    lv_obj_set_pos(s_zoom_pill, 12, 50);
+    style_clean_box(s_zoom_pill, 0x111827);
+    lv_obj_set_style_radius(s_zoom_pill, 5, 0);
+    lv_obj_set_style_border_width(s_zoom_pill, 1, 0);
+    lv_obj_set_style_border_color(s_zoom_pill, lv_color_hex(0x374151), 0);
+    lv_obj_remove_flag(s_zoom_pill, LV_OBJ_FLAG_CLICKABLE);
+    s_lbl_zoom = lv_label_create(s_zoom_pill);
     lv_obj_set_style_text_font(s_lbl_zoom, &font_hk_16, 0);
     lv_obj_set_style_text_color(s_lbl_zoom, lv_color_hex(0xD1D5DB), 0);
     lv_label_set_text(s_lbl_zoom, "200米");
@@ -409,7 +492,8 @@ void ui_nav_init(void)
     lv_obj_set_style_border_width(s_top_bar, 1, 0);
     lv_obj_set_style_border_color(s_top_bar, lv_color_hex(0x1F2937), 0);
     lv_obj_add_flag(s_top_bar, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_top_bar, on_top_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_top_bar, on_top_click, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_top_bar, on_theme_toggle, LV_EVENT_LONG_PRESSED, NULL);
 
     s_turn_line = lv_line_create(s_top_bar);
     lv_obj_set_style_line_width(s_turn_line, 5, 0);
@@ -432,13 +516,13 @@ void ui_nav_init(void)
     lv_obj_set_style_text_color(s_lbl_speed, lv_color_hex(0x38BDF8), 0);
     lv_label_set_text(s_lbl_speed, "54");
 
-    lv_obj_t *lbl_kmh = lv_label_create(s_top_bar);
-    lv_obj_set_pos(lbl_kmh, 124, 36);
-    lv_obj_set_width(lbl_kmh, 44);
-    lv_obj_set_style_text_align(lbl_kmh, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_style_text_font(lbl_kmh, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(lbl_kmh, lv_color_hex(0x9CA3AF), 0);
-    lv_label_set_text(lbl_kmh, "km/h");
+    s_lbl_kmh = lv_label_create(s_top_bar);
+    lv_obj_set_pos(s_lbl_kmh, 124, 36);
+    lv_obj_set_width(s_lbl_kmh, 44);
+    lv_obj_set_style_text_align(s_lbl_kmh, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_font(s_lbl_kmh, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(s_lbl_kmh, lv_color_hex(0x9CA3AF), 0);
+    lv_label_set_text(s_lbl_kmh, "km/h");
 
     /* Top-right live Battery % safely inside x=216 */
     s_lbl_batt_top = lv_label_create(s_top_bar);
@@ -564,50 +648,70 @@ void ui_nav_init(void)
     lv_obj_add_event_cb(lean_hit, on_lean_click, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(lean_hit, on_lean_long_press, LV_EVENT_LONG_PRESSED, NULL);
 
-    /* One-Row Bottom Strip (y = 222..258, x = 24..216): Battery/USB (tap->Map) + Brightness (Power Off via physical PWR long press) */
-    lv_obj_t *btn_batt = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_batt, 24, 222);
-    lv_obj_set_size(btn_batt, 96, 36);
-    style_clean_box(btn_batt, 0x111827);
-    lv_obj_set_style_radius(btn_batt, 10, 0);
-    lv_obj_set_style_border_width(btn_batt, 1, 0);
-    lv_obj_set_style_border_color(btn_batt, lv_color_hex(0x374151), 0);
-    lv_obj_add_event_cb(btn_batt, on_back_click, LV_EVENT_CLICKED, NULL);
+    /* One-Row Bottom Strip (y = 222..258, x = 24..216): Battery/USB (tap->Map) + Day/Night Theme + Brightness */
+    s_btn_batt = lv_button_create(s_page_tel);
+    lv_obj_set_pos(s_btn_batt, 24, 222);
+    lv_obj_set_size(s_btn_batt, 72, 36);
+    style_clean_box(s_btn_batt, 0x111827);
+    lv_obj_set_style_radius(s_btn_batt, 10, 0);
+    lv_obj_set_style_border_width(s_btn_batt, 1, 0);
+    lv_obj_set_style_border_color(s_btn_batt, lv_color_hex(0x374151), 0);
+    lv_obj_add_event_cb(s_btn_batt, on_back_click, LV_EVENT_CLICKED, NULL);
 
-    s_lbl_tel_batt = lv_label_create(btn_batt);
+    s_lbl_tel_batt = lv_label_create(s_btn_batt);
     lv_obj_set_pos(s_lbl_tel_batt, 0, 3);
-    lv_obj_set_width(s_lbl_tel_batt, 94);
+    lv_obj_set_width(s_lbl_tel_batt, 70);
     lv_obj_set_style_text_align(s_lbl_tel_batt, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_lbl_tel_batt, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
     lv_label_set_text(s_lbl_tel_batt, "USB");
 
-    s_lbl_tel_volt = lv_label_create(btn_batt);
+    s_lbl_tel_volt = lv_label_create(s_btn_batt);
     lv_obj_set_pos(s_lbl_tel_volt, 0, 18);
-    lv_obj_set_width(s_lbl_tel_volt, 94);
+    lv_obj_set_width(s_lbl_tel_volt, 70);
     lv_obj_set_style_text_align(s_lbl_tel_volt, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_lbl_tel_volt, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_lbl_tel_volt, lv_color_hex(0x9CA3AF), 0);
     lv_label_set_text(s_lbl_tel_volt, "0.00V");
 
-    lv_obj_t *btn_bri = lv_button_create(s_page_tel);
-    lv_obj_set_pos(btn_bri, 128, 222);
-    lv_obj_set_size(btn_bri, 88, 36);
-    lv_obj_set_style_radius(btn_bri, 10, 0);
-    lv_obj_set_style_border_width(btn_bri, 1, 0);
-    lv_obj_set_style_border_color(btn_bri, lv_color_hex(0x334155), 0);
-    lv_obj_set_style_bg_color(btn_bri, lv_color_hex(0x1E293B), 0);
-    lv_obj_add_event_cb(btn_bri, on_bri_click, LV_EVENT_CLICKED, NULL);
-    s_lbl_tel_bri = lv_label_create(btn_bri);
+    s_btn_theme = lv_button_create(s_page_tel);
+    lv_obj_set_pos(s_btn_theme, 100, 222);
+    lv_obj_set_size(s_btn_theme, 56, 36);
+    lv_obj_set_style_radius(s_btn_theme, 10, 0);
+    lv_obj_set_style_border_width(s_btn_theme, 1, 0);
+    lv_obj_set_style_border_color(s_btn_theme, lv_color_hex(0xF59E0B), 0);
+    lv_obj_set_style_bg_color(s_btn_theme, lv_color_hex(0xFEF3C7), 0);
+    lv_obj_add_event_cb(s_btn_theme, on_theme_toggle, LV_EVENT_CLICKED, NULL);
+    s_lbl_tel_theme = lv_label_create(s_btn_theme);
+    lv_obj_set_style_text_font(s_lbl_tel_theme, &font_hk_16, 0);
+    lv_obj_set_style_text_color(s_lbl_tel_theme, lv_color_hex(0x92400E), 0);
+    lv_label_set_text(s_lbl_tel_theme, "日間");
+    lv_obj_center(s_lbl_tel_theme);
+
+    s_btn_bri = lv_button_create(s_page_tel);
+    lv_obj_set_pos(s_btn_bri, 160, 222);
+    lv_obj_set_size(s_btn_bri, 56, 36);
+    lv_obj_set_style_radius(s_btn_bri, 10, 0);
+    lv_obj_set_style_border_width(s_btn_bri, 1, 0);
+    lv_obj_set_style_border_color(s_btn_bri, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_bg_color(s_btn_bri, lv_color_hex(0x1E293B), 0);
+    lv_obj_add_event_cb(s_btn_bri, on_bri_click, LV_EVENT_CLICKED, NULL);
+    s_lbl_tel_bri = lv_label_create(s_btn_bri);
     lv_obj_set_style_text_font(s_lbl_tel_bri, &font_hk_16, 0);
     lv_label_set_text(s_lbl_tel_bri, "亮100%");
     lv_obj_center(s_lbl_tel_bri);
 }
 
-void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked)
+void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_locked, bool light_mode)
 {
     if (!st) return;
     s_touch_locked = touch_locked;
+
+    static int8_t s_applied_light = -1;
+    if (s_applied_light != (int8_t)light_mode) {
+        s_applied_light = (int8_t)light_mode;
+        apply_theme(light_mode);
+    }
 
     /* 1. Distance & Speed (Traditional Chinese units) */
     char buf[64];
@@ -626,18 +730,19 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
     /* 2. Top-bar Battery % */
     if (!st->pmu.ok) {
         lv_label_set_text(s_lbl_batt_top, "PMU?");
-        lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(0x9CA3AF), 0);
+        lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(light_mode ? 0x64748B : 0x9CA3AF), 0);
     } else if (!st->pmu.bat_present) {
         lv_label_set_text(s_lbl_batt_top, "USB");
-        lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(light_mode ? 0x0284C7 : 0x38BDF8), 0);
     } else {
         if (st->pmu.is_charging) {
             snprintf(buf, sizeof(buf), "%u%%+", st->pmu.percent);
-            lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(0x38BDF8), 0);
+            lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(light_mode ? 0x0284C7 : 0x38BDF8), 0);
         } else {
             snprintf(buf, sizeof(buf), "%u%%", st->pmu.percent);
-            uint32_t col = (st->pmu.percent <= 15) ? 0xEF4444 :
-                           (st->pmu.percent <= 40) ? 0xFACC15 : 0x4ADE80;
+            uint32_t col = (st->pmu.percent <= 15) ? (light_mode ? 0xDC2626 : 0xEF4444) :
+                           (st->pmu.percent <= 40) ? (light_mode ? 0xD97706 : 0xFACC15) :
+                                                     (light_mode ? 0x16A34A : 0x4ADE80);
             lv_obj_set_style_text_color(s_lbl_batt_top, lv_color_hex(col), 0);
         }
         lv_label_set_text(s_lbl_batt_top, buf);
@@ -671,7 +776,7 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
         for (int i = 0; i < UI_MAX_LANES_SHOW; i++) {
             if (i < lc) {
                 int cx = pad_x + i * slot_w + slot_w / 2;
-                draw_floating_lane_arrow(i, cx, st->lanes[i]);
+                draw_floating_lane_arrow(i, cx, st->lanes[i], light_mode);
             } else {
                 lv_obj_add_flag(s_lane_lines[i], LV_OBJ_FLAG_HIDDEN);
             }
@@ -814,17 +919,19 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
     lv_arc_set_value(s_lean_arc, lean_i);
 
     int abs_lean = lean_i < 0 ? -lean_i : lean_i;
-    uint32_t arc_col = (abs_lean >= 38) ? 0xEF4444 : (abs_lean >= 30) ? 0xFB923C : 0xFACC15;
+    uint32_t arc_col = (abs_lean >= 38) ? (light_mode ? 0xDC2626 : 0xEF4444) :
+                       (abs_lean >= 30) ? (light_mode ? 0xEA580C : 0xFB923C) :
+                                          (light_mode ? 0xD97706 : 0xFACC15);
     lv_obj_set_style_arc_color(s_lean_arc, lv_color_hex(arc_col), LV_PART_INDICATOR);
 
     lv_image_set_rotation(s_moto_img, lean_i * 10);
 
     uint64_t now_ms = (uint64_t)(esp_timer_get_time() / 1000ULL);
     if (now_ms < s_zero_toast_until_ms) {
-        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(light_mode ? 0x0284C7 : 0x38BDF8), 0);
         lv_label_set_text(s_lbl_lean, "已歸零");
     } else {
-        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_text_color(s_lbl_lean, lv_color_hex(light_mode ? 0x0F172A : 0xFFFFFF), 0);
         if (!st->imu.ok) {
             lv_label_set_text(s_lbl_lean, "IMU --");
         } else if (lean_i < 0) {
@@ -845,20 +952,21 @@ void ui_nav_update(const nav_state_t *st, uint8_t brightness_pct, bool touch_loc
 
     if (!st->pmu.ok) {
         lv_label_set_text(s_lbl_tel_batt, "--%");
-        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x9CA3AF), 0);
+        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(light_mode ? 0x64748B : 0x9CA3AF), 0);
         lv_label_set_text(s_lbl_tel_volt, "0.00V");
     } else if (!st->pmu.bat_present) {
         lv_label_set_text(s_lbl_tel_batt, "USB");
-        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(light_mode ? 0x0284C7 : 0x38BDF8), 0);
         snprintf(buf, sizeof(buf), "%.2fV", (double)st->pmu.vbus_mv / 1000.0);
         lv_label_set_text(s_lbl_tel_volt, buf);
     } else {
         if (st->pmu.is_charging) {
             snprintf(buf, sizeof(buf), "%u%%+", st->pmu.percent);
-            lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(0x38BDF8), 0);
+            lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(light_mode ? 0x0284C7 : 0x38BDF8), 0);
         } else {
             snprintf(buf, sizeof(buf), "%u%%", st->pmu.percent);
-            uint32_t col = (st->pmu.percent <= 15) ? 0xEF4444 : 0x4ADE80;
+            uint32_t col = (st->pmu.percent <= 15) ? (light_mode ? 0xDC2626 : 0xEF4444) :
+                                                     (light_mode ? 0x16A34A : 0x4ADE80);
             lv_obj_set_style_text_color(s_lbl_tel_batt, lv_color_hex(col), 0);
         }
         lv_label_set_text(s_lbl_tel_batt, buf);

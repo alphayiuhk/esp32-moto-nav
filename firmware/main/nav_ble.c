@@ -58,6 +58,31 @@ static float wrap_deg360(float deg)
     return deg;
 }
 
+static bool compute_route_forward_heading_deg(const nav_state_t *st, float *out_deg)
+{
+    if (!st || !out_deg || st->point_count == 0) {
+        return false;
+    }
+    uint8_t cnt = (st->point_count > NAV_MAX_ROUTE_PTS) ? NAV_MAX_ROUTE_PTS : st->point_count;
+    float target_e = (float)st->pts[cnt - 1][0];
+    float target_n = (float)st->pts[cnt - 1][1];
+    uint8_t start_i = (cnt >= 2) ? 1 : 0;
+    for (uint8_t i = start_i; i < cnt; i++) {
+        float e = (float)st->pts[i][0];
+        float n = (float)st->pts[i][1];
+        if (hypotf(e, n) >= 10.0f) {
+            target_e = e;
+            target_n = n;
+            break;
+        }
+    }
+    if (hypotf(target_e, target_n) < 2.0f) {
+        return false;
+    }
+    *out_deg = wrap_deg360(atan2f(target_e, target_n) * (180.0f / (float)M_PI));
+    return true;
+}
+
 static void start_advertising(void);
 
 static uint32_t now_ms(void)
@@ -263,6 +288,12 @@ static int gatt_chr_access_cb(uint16_t conn_handle, uint16_t attr_handle,
             s_state.branch_count = (pkt.branch_count > NAV_MAX_BRANCHES) ? NAV_MAX_BRANCHES : pkt.branch_count;
             memcpy(s_state.pts, pkt.pts, sizeof(s_state.pts));
             memcpy(s_state.branch_bearings, pkt.branch_bearings, sizeof(s_state.branch_bearings));
+            if (!s_heading_init) {
+                float route_hdg = 0.0f;
+                if (compute_route_forward_heading_deg(&s_state, &route_hdg)) {
+                    s_state.fused_heading_deg = route_hdg;
+                }
+            }
             xSemaphoreGive(s_state_mux);
         }
         return 0;
@@ -360,6 +391,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         if (xSemaphoreTake(s_state_mux, pdMS_TO_TICKS(20)) == pdTRUE) {
             s_state.ble_connected = false;
             s_state.demo_mode = true;
+            s_state.fused_heading_deg = 0.0f;
             s_heading_init = false;
             xSemaphoreGive(s_state_mux);
         }
@@ -513,16 +545,28 @@ void nav_state_update_sensors(const pmu_telemetry_t *pmu, const imu_telemetry_t 
         if (pmu) s_state.pmu = *pmu;
         if (imu) {
             s_state.imu = *imu;
-            if (imu->ok && dt_sec > 0.0f && dt_sec < 0.25f) {
-                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + imu->yaw_rate_dps * dt_sec);
-            }
-            if (s_state.ble_connected &&
-                s_state.speed_kmh >= 10 && s_state.heading_deg >= 0) {
-                float target = wrap_deg360((float)s_state.heading_deg);
-                float diff = target - s_state.fused_heading_deg;
-                while (diff > 180.0f) diff -= 360.0f;
-                while (diff < -180.0f) diff += 360.0f;
-                s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + diff * fminf(0.15f, 1.5f * dt_sec));
+            /* Always-forward map: disable IMU yaw integration so engine/bar vibration never spins the map */
+            if (s_state.demo_mode) {
+                s_state.fused_heading_deg = 0.0f;
+            } else if (s_state.ble_connected) {
+                if (s_state.speed_kmh >= 8 && s_state.heading_deg >= 0) {
+                    float target = wrap_deg360((float)s_state.heading_deg);
+                    if (!s_heading_init) {
+                        s_state.fused_heading_deg = target;
+                        s_heading_init = true;
+                    } else {
+                        float diff = target - s_state.fused_heading_deg;
+                        while (diff > 180.0f) diff -= 360.0f;
+                        while (diff < -180.0f) diff += 360.0f;
+                        float step_alpha = (dt_sec > 0.0f && dt_sec < 0.25f) ? fminf(0.25f, 3.0f * dt_sec) : 0.10f;
+                        s_state.fused_heading_deg = wrap_deg360(s_state.fused_heading_deg + diff * step_alpha);
+                    }
+                } else if (!s_heading_init) {
+                    float route_hdg = 0.0f;
+                    if (compute_route_forward_heading_deg(&s_state, &route_hdg)) {
+                        s_state.fused_heading_deg = route_hdg;
+                    }
+                }
             }
         }
         if (s_state.ble_connected && s_batt_notify_en &&

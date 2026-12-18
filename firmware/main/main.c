@@ -4,6 +4,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 
 #include "bsp/esp32_s3_touch_lcd_1_83.h"
@@ -24,6 +25,31 @@ static const uint8_t s_bri_levels[3] = {100, 55, 25};
 static uint8_t s_bri_idx = 0;
 static bool s_auto_dimmed = false;
 static bool s_touch_locked = false;
+static bool s_light_mode = true; /* Default Daylight Light Mode for sun readability */
+
+static void nvs_load_theme(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("motonav", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint8_t v = 1;
+    if (nvs_get_u8(h, "light_mode", &v) == ESP_OK) {
+        s_light_mode = (v != 0);
+    }
+    nvs_close(h);
+}
+
+static void nvs_save_theme(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("motonav", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_u8(h, "light_mode", s_light_mode ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
 
 static void boot_button_init(void)
 {
@@ -59,6 +85,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    nvs_load_theme();
     boot_button_init();
 
     /* Initialize display, CST816S touch, shared I2C bus, and LVGL v9 port */
@@ -158,6 +185,10 @@ void app_main(void)
                 bsp_display_lock(0);
                 ui_nav_notify_zeroed();
                 bsp_display_unlock();
+            } else if (act == UI_ACTION_TOGGLE_THEME) {
+                s_light_mode = !s_light_mode;
+                nvs_save_theme();
+                ESP_LOGI(TAG, "Theme switched to %s", s_light_mode ? "LIGHT (day)" : "DARK (night)");
             } else if (act == UI_ACTION_POWER_OFF) {
                 pmu_axp2101_power_off();
             }
@@ -209,7 +240,7 @@ void app_main(void)
             nav_state_get_snapshot(&snap);
             if (bsp_display_lock(30)) {
                 uint8_t cur_bri = s_auto_dimmed ? 15 : s_bri_levels[s_bri_idx];
-                ui_nav_update(&snap, cur_bri, s_touch_locked);
+                ui_nav_update(&snap, cur_bri, s_touch_locked, s_light_mode);
                 bsp_display_unlock();
             }
         }
